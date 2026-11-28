@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// TODO - all the comments
-
 // App returns an AppBuilder instance with the provided name.
 // Call the methods on the AppBuilder to define its flows and components, followed by Build() to build and start the app.
 func App(name string) *AppBuilder {

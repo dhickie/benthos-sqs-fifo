@@ -22,13 +22,9 @@ const (
 	defaultBatchPeriodSeconds = 3600
 )
 
-// pipe represents a medium for asynchronously sending messages of any type to one or more receivers.
-// They are fully threadsafe, and can be used by any number of goroutines simultaneously for both sending and receiving.
-// Messages sent to the pipe are batched according to the batch policy provided upon creation. They are
-// only propagated to any receivers when either the number of pending messages reaches the maximum batch size, or the
-// duration since the previous pushed batch is greater than the maximum batch period.
-//
-// Pipes are strictly FIFO and ordering is guaranteed.
+// This is a threadsafe FIFO transport for sending messages between handlers.
+// Batching is applied by the pipe according to the batch policy prior to sending it to the handler
+// on the other end of the output.
 type pipe struct {
 	id   string // A unique identifier for the pipe
 	name string // A name for the pipe - used in logging
@@ -67,8 +63,9 @@ type pipe struct {
 	logger *slog.Logger
 }
 
-// newPipe returns a pointer to a new pipe that can send and receive messages of the specified type, and applies
-// the provided batching policy to any sent messages before propagating messages to receivers.
+// Creates a pipe with the provided name, using the provided batch policy and logger.
+// flowName is the name of the flow that the handler on the other end of the output is part of,
+// while nextFlows is the name of the flows that follow on from that handler.
 func newPipe(name string, bp *batchPolicy, logger *slog.Logger, flowName string, nextFlows []string) *pipe {
 	// Apply a default batch policy if one isn't provided
 	if bp == nil {
@@ -115,9 +112,8 @@ func newPipe(name string, bp *batchPolicy, logger *slog.Logger, flowName string,
 	return c
 }
 
-// send sends the provided message(s) to the pipe.
-// Blocks indefinitely if the pipe is already closed.
-// Returns an error if ctx is cancelled.
+// Sends the provided message(s) to the pipe.
+// This will panic if the pipe is currently closing or has already closed.
 func (c *pipe) send[T any](ctx context.Context, m ...T) error {
 	mConv := make([]any, len(m))
 	for i, v := range m {
@@ -132,15 +128,16 @@ func (c *pipe) send[T any](ctx context.Context, m ...T) error {
 	}
 }
 
-// sendChan returns a channel that can be used to send messages to the pipe, for example if needed for use with a
-// select statement. If the channel is closed, it will asynchronously gracefully close the pipe.
-// If the pipe is already closed when the channel is sent to, it will block indefinitely.
+// Returns the input channel for the pipe.
+// Closing the channel will asynchronously gracefully close the pipe.
 func (c *pipe) sendChan() chan<- []any {
 	return c.input
 }
 
-// receive receives the next batch of messages from the pipe, blocking until one is available.
-// Returns an error if the pipe is already closed, or is forcefully closed while waiting for messages to be available.
+// Receives the next batch of messages from the pipe, blocking until one is available, in the form
+// of a handlerJob.
+// Returns an error if the pipe is already closed, or is forcefully closed while waiting for
+// messages to be available.
 // If the provided context is cancelled, any wait for a new batch is abandoned and an error is returned.
 func (c *pipe) receive(ctx context.Context) (*handlerJob, error) {
 	select {
@@ -159,16 +156,18 @@ func (c *pipe) receive(ctx context.Context) (*handlerJob, error) {
 	}
 }
 
-// receiveChan returns a channel that can be used to receive batches of messages from the pipe, for example if
-// needed for use with a select statement. If the pipe is closed, this channel will be closed when there are
-// no more messages remaining.
+// Returns the output channel for the pipe.
+// If the pipe is closed, this channel will be closed when there are no more messages remaining,
+// or if the pipe is forcefully closed.
 func (c *pipe) receiveChan() <-chan *handlerJob {
 	return c.output
 }
 
-// close initiates a graceful closure of the pipe, and blocks until any remaining messages in the pipe have been
-// received. Any attempts to send more messages while the pipe is closing will return an error. If the context
-// provided to close is cancelled while waiting, the pipe is forcefully closed and any pending messages are lost.
+// Initiates a graceful closure of the pipe, and blocks until any remaining messages in the pipe have been
+// received.
+// Any attempts to send more messages while the pipe is closing will panic.
+// If the context provided to close is cancelled while waiting, the pipe is forcefully closed and any
+// pending messages are lost.
 func (c *pipe) close(ctx context.Context) {
 	// TODO - rework this - closure should return immediately and signal completion via a channel
 	c.closeLock.Lock()
@@ -221,7 +220,7 @@ func (c *pipe) closeLoop() {
 	}
 }
 
-// Loop that manages the batching and propagation of incoming messages according to the channel's batch policy.
+// Loop that manages the batching and propagation of incoming messages according to the pipe's batch policy.
 func (c *pipe) inputLoop() {
 	for {
 		select {
@@ -267,7 +266,7 @@ func (c *pipe) inputLoop() {
 	}
 }
 
-// Batches pending messages and makes them available to receivers.
+// Batches pending messages and makes them available for receipt.
 // If batchAll is true, all pending messages will be batched regardless of whether they fill full batches.
 // If batchAll is false, messages are only batched if they can fill a full batch.
 func (c *pipe) propagateBatch(batchAll bool) {
@@ -287,7 +286,7 @@ func (c *pipe) propagateBatch(batchAll bool) {
 	}
 }
 
-// Loop that manages serving batches to receivers.
+// Loop that manages serving batches to the receiving handler.
 func (c *pipe) outputLoop() {
 	closing := false
 	batchSent := false

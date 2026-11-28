@@ -8,6 +8,7 @@ import (
 	"uuid"
 )
 
+// Represents a function that executes to handle a message passing through a flow pipeline
 type handler struct {
 	id         string
 	name       string
@@ -25,6 +26,7 @@ type batchHandleFunc[Tin, Tout any] func(context.Context, HandlerContext[Tin, To
 type splitHandleFunc[Tin any] func(context.Context, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult
 type batchSplitHandleFunc[Tin any] func(context.Context, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult
 
+// Creates an end handler ie one that completes a flow with no follow-on outputs
 func newEndHandler[Tin any](name string, f func(context.Context, EndHandlerContext[Tin], *Message[Tin]) *EndHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
@@ -41,6 +43,7 @@ func newEndHandler[Tin any](name string, f func(context.Context, EndHandlerConte
 	}
 }
 
+// Creates a batched end handler that receives batches instead of single messages
 func newBatchEndHandler[Tin any](name string, f func(context.Context, EndHandlerContext[Tin], []*Message[Tin]) []*EndHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
@@ -64,6 +67,7 @@ func newBatchEndHandler[Tin any](name string, f func(context.Context, EndHandler
 	}
 }
 
+// Creates a new standard handler ie. one that receives one message and returns one message for the next step in the pipeline
 func newHandler[Tin, Tout any](name string, f func(context.Context, HandlerContext[Tin, Tout], *Message[Tin]) *HandlerResult[Tout]) *handler {
 	return &handler{
 		id:   uuid.New().String(),
@@ -80,6 +84,7 @@ func newHandler[Tin, Tout any](name string, f func(context.Context, HandlerConte
 	}
 }
 
+// Creates a batched standard handler
 func newBatchHandler[Tin, Tout any](name string, f func(context.Context, HandlerContext[Tin, Tout], []*Message[Tin]) []*HandlerResult[Tout]) *handler {
 	return &handler{
 		id:   uuid.New().String(),
@@ -103,6 +108,7 @@ func newBatchHandler[Tin, Tout any](name string, f func(context.Context, Handler
 	}
 }
 
+// Creates a split handler ie. one that has one input pipe and sends messages to two or more output pipes
 func newSplitHandler[Tin any](name string, f func(context.Context, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
@@ -119,6 +125,7 @@ func newSplitHandler[Tin any](name string, f func(context.Context, SplitHandlerC
 	}
 }
 
+// Creates a batched split handler
 func newBatchSplitHandler[Tin any](name string, f func(context.Context, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
@@ -141,130 +148,177 @@ func newBatchSplitHandler[Tin any](name string, f func(context.Context, SplitHan
 	}
 }
 
+// Represents a message sent to a handler. Uses `any` for the value internally to avoid issues with generics, but the type conversions
+// are guaranteed to be safe due to the generic constraints on the fluent API
 type message struct {
 	id    string
 	value any
 }
 
+// Message represents a piece of data sent to a handler for processing.
+// Use Value() to get the content of the message.
 type Message[T any] message
 
+// Value returns the content of the message.
 func (m *Message[T]) Value() T {
 	return m.value.(T)
 }
 
+// ResultValue represents part of the result of a call to a handler.
+// You shouldn't construct this directly, use the ResultValue method on the SplitHandlerContext object instead.
 type ResultValue struct {
-	Value    any
-	FlowName string
+	value    any
+	flowName string // The name of the flow to which this result is sent - important for split handlers
 }
 
+// The internal representation of the overall result of any handler execution.
+// The results of all handler types can be fit into this shape, as long as they're used correctly elsewhere.
 type handlerResult struct {
-	Id      string
-	Error   error
-	Results []ResultValue
+	id      string        // ID of the message that was sent to the handler
+	err     error         // Any error that occured as a result of handling the message
+	results []ResultValue // All of the result values for this message - split handlers can have multiple values that are sent to different flows
 }
 
+// EndHandlerResult is the result of an end handler, indicating whether handling was successful or not.
 type EndHandlerResult handlerResult
+
+// HandlerResult is the result of a standard handler, indicating whether handling was successful
+// and if it was, the value of the result.
+// Tout is the type of data contained in the result.
 type HandlerResult[Tout any] handlerResult
+
+// SplitHandlerResult is the result of a split handler, indicating whether handling was successful
+// and if it was, what result values should be sent to which follow-on flows.
 type SplitHandlerResult handlerResult
 
+// This is sent to handlers along with messages to give contextual information about the flow in
+// which this handler is executing, as well as access to shared resources and methods for creating
+// result objects.
 type handlerContext struct {
-	Logger *slog.Logger
+	Logger *slog.Logger // Logger is the logger for the application, and should be used for any required logging inside handlers.
 
 	currentFlow string
 	nextFlows   []string
 }
 
+// EndHandlerContext provides access to contextual information about the flow in which an end handler is executing.
+// It also provides a method for creating a result object to return from the handler.
+// Tin is the type of data that is sent to the handler.
 type EndHandlerContext[Tin any] handlerContext
 
+// CurrentFlow returns the name of the flow that the current handler is executing in.
 func (c *EndHandlerContext[Tin]) CurrentFlow() string {
 	return c.currentFlow
 }
 
+// Error returns an EndHandlerResult to return from the handler, for the provided message and error
+// that occured during execution. For a successful result, you can return nil from a non-batched end
+// handler or simply omit it from the returned slice for a batched handler.
 func (c *EndHandlerContext[Tin]) Error(m *Message[Tin], err error) *EndHandlerResult {
 	return &EndHandlerResult{
-		Id:      m.id,
-		Error:   err,
-		Results: make([]ResultValue, 0),
+		id:      m.id,
+		err:     err,
+		results: make([]ResultValue, 0),
 	}
 }
 
+// HandlerContext provides access to contextual information about the flow in which a handler is executing.
+// It also provides methods for creating a result object to return from the handler.
+// Tin is the type of data that is sent to the handler, while Tout is the type of data that is returned by the handler.
 type HandlerContext[Tin, Tout any] handlerContext
 
+// CurrentFlow returns the name of the flow that the current handler is executing in.
 func (c *HandlerContext[Tin, Tout]) CurrentFlow() string {
 	return c.currentFlow
 }
 
+// Success returns a HandlerResult object for the successful handling of a message, for the provided
+// input message and result value.
+// Returning a success or error result is optional - you can halt the execution of the flow by simply
+// not returning a result.
 func (c *HandlerContext[Tin, Tout]) Success(m *Message[Tin], value Tout) *HandlerResult[Tout] {
 	return &HandlerResult[Tout]{
-		Id:    m.id,
-		Error: nil,
-		Results: []ResultValue{
-			{Value: value, FlowName: c.nextFlows[0]},
+		id:  m.id,
+		err: nil,
+		results: []ResultValue{
+			{value: value, flowName: c.nextFlows[0]},
 		},
 	}
 }
 
+// Error returns a HandlerResult object for a failed handling of a message, for the provided input
+// message and error that occured during execution.
+// Returning a success or error result is optional - you can halt the execution of the flow by simply
+// not returning a result.
 func (c *HandlerContext[Tin, Tout]) Error(m *Message[Tin], err error) *HandlerResult[Tout] {
 	return &HandlerResult[Tout]{
-		Id:      m.id,
-		Error:   err,
-		Results: []ResultValue{},
+		id:      m.id,
+		err:     err,
+		results: []ResultValue{},
 	}
 }
 
+// SplitHandlerContext provides access to contextual information about the flow in which a split handler is executing.
+// It also provides methods for creating a result object to return from the handler.
+// Tin is the type of data that is sent to the handler.
 type SplitHandlerContext[Tin any] handlerContext
 
+// CurrentFlow returns the name of the flow that the current handler is executing in.
 func (c *SplitHandlerContext[Tin]) CurrentFlow() string {
 	return c.currentFlow
 }
 
+// NextFlows returns the names of all follow-on flows which the current handler can return results for.
 func (c *SplitHandlerContext[Tin]) NextFlows() []string {
 	return c.nextFlows
 }
 
+// ResultValue returns a ResultValue instance for the provided value to be sent to the provided flow.
+// Tout is the type of data that is sent to the provided flow - it is the reponsibility of the caller
+// to ensure this type matches the types provided when configuring that flow.
 func (c *SplitHandlerContext[Tin]) ResultValue[Tout any](value Tout, flowName string) ResultValue {
 	return ResultValue{
-		Value:    value,
-		FlowName: flowName,
+		value:    value,
+		flowName: flowName,
 	}
 }
 
-func (c *SplitHandlerContext[Tin]) Success[Tout any](m *Message[Tin], value Tout, flowName string) *SplitHandlerResult {
-	return &SplitHandlerResult{
-		Id:    m.id,
-		Error: nil,
-		Results: []ResultValue{
-			{Value: value, FlowName: flowName},
-		},
-	}
-}
-
-func (c *SplitHandlerContext[Tin]) FanOut[Tout any](m *Message[Tin], value Tout, flowNames []string) *SplitHandlerResult {
+// Success returns a SplitHandlerResult for the provided message with the specified value, which is
+// sent to the flows with the provided names.
+// Only use this method if you only want to pass the same value to every flow.
+// Tout is the data type of the result.
+func (c *SplitHandlerContext[Tin]) Success[Tout any](m *Message[Tin], value Tout, flowNames ...string) *SplitHandlerResult {
 	result := &SplitHandlerResult{
-		Id:      m.id,
-		Error:   nil,
-		Results: make([]ResultValue, len(flowNames)),
+		id:      m.id,
+		err:     nil,
+		results: make([]ResultValue, len(flowNames)),
 	}
 
 	for i, v := range flowNames {
-		result.Results[i] = ResultValue{Value: value, FlowName: v}
+		result.results[i] = ResultValue{value: value, flowName: v}
 	}
 
 	return result
 }
 
-func (c *SplitHandlerContext[Tin]) Split(m *Message[Tin], values []ResultValue) *SplitHandlerResult {
+// Split returns a SplitHandlerResult for the provided message with the specified results, where
+// each result is a combination of a value and the name of the flow to which that value is sent.
+// It is the responsibility of the caller to ensure that each value has a type that's the same as
+// the type that was configured for that flow at startup.
+func (c *SplitHandlerContext[Tin]) Split(m *Message[Tin], results ...ResultValue) *SplitHandlerResult {
 	return &SplitHandlerResult{
-		Id:      m.id,
-		Error:   nil,
-		Results: values,
+		id:      m.id,
+		err:     nil,
+		results: results,
 	}
 }
 
+// Error returns a SplitHandlerResult for the provided message where processing failed with the
+// provided error.
 func (c *SplitHandlerContext[Tin]) Error(m *Message[Tin], err error) *SplitHandlerResult {
 	return &SplitHandlerResult{
-		Id:      m.id,
-		Error:   err,
-		Results: make([]ResultValue, 0),
+		id:      m.id,
+		err:     err,
+		results: make([]ResultValue, 0),
 	}
 }

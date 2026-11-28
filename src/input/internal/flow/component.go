@@ -8,6 +8,7 @@ import (
 	"time"
 )
 
+// Represents a grouping of handlers into a component that shares a concurrency pool
 type component struct {
 	inputMap  map[string]*handler              // Map of input pipe IDs to handlers
 	outputMap map[string]map[string]*pipe      // Map of handler IDs to output pipes
@@ -17,8 +18,8 @@ type component struct {
 	rChanMap  map[*<-chan *handlerJob]*handler // Map of receive channels to their corresponding handlers
 
 	ctx     context.Context // Lifetime context
-	wg      sync.WaitGroup
-	stopped chan struct{} // Closed when the component has stopped
+	wg      sync.WaitGroup  // Indicate how many jobs are currently being executed by members of the worker pool
+	stopped chan struct{}   // Closed when the component has stopped
 
 	workerPool *workerPool
 	workWgMap  map[*handler]*util.ContextWaitGroup // For keeping track of work currently being carried out by the worker pool
@@ -26,6 +27,7 @@ type component struct {
 	logger *slog.Logger
 }
 
+// Dictates how failures from handlers are retried by the pipeline
 type retryPolicy struct {
 	errPipe     *pipe
 	maxAttempts int           // 0 means retry indefinitely.
@@ -40,6 +42,8 @@ func newRetryPolicy(errPipe *pipe, maxAttempts int, interval time.Duration) *ret
 	}
 }
 
+// Represents a coupling of input pipe, handler and output pipes, as well as the retry policy that's
+// applied to any messages going through those entities.
 type handlerCoupling struct {
 	handler     *handler
 	inputPipe   *pipe
@@ -56,6 +60,7 @@ func newHandlerCoupling(h *handler, in *pipe, out map[string]*pipe, retryPolicy 
 	}
 }
 
+// Represents a piece of work that needs to be carried out by a handler
 type handlerJob struct {
 	context handlerContext
 	msgs    []*message

@@ -54,13 +54,13 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 
 			// Work through the results, sending successes on to subsequent handlers as appropriate
 			for _, v := range r {
-				if v.Error == nil {
+				if v.err == nil {
 					// Send the results to the correct pipes for that flow (in the case of split handlers)
-					for _, w := range v.Results {
-						if pipe, ok := o[w.FlowName]; !ok {
+					for _, w := range v.results {
+						if pipe, ok := o[w.flowName]; !ok {
 							// TODO log an error
 						} else {
-							pipe.send(p.ctx, w.Value)
+							pipe.send(p.ctx, w.value)
 						}
 					}
 				} else if p.ctx.Err() != nil { // Was the context cancelled?
@@ -82,7 +82,7 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 
 				errorMsgs := make([]*message, len(errors))
 				for i, v := range errors {
-					errorMsgs[i] = msgMap[v.Id]
+					errorMsgs[i] = msgMap[v.id]
 				}
 
 				if retryPolicy.maxAttempts == 0 || numAttempts < retryPolicy.maxAttempts {
