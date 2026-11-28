@@ -8,6 +8,7 @@ import (
 	"sync"
 )
 
+// Represents a pool of worker goroutines which pick up work when it becomes available
 type workerPool struct {
 	workers  []*worker
 	workChan chan *workItem
@@ -19,6 +20,8 @@ type workerPool struct {
 	logger *slog.Logger
 }
 
+// Creates a new worker pool.
+// Concurrency of the pool is controlled by the number of workers provided when creating the pool.
 func newWorkerPool(ctx context.Context, logger *slog.Logger, numWorkers int) *workerPool {
 	workers := make([]*worker, numWorkers)
 	input := make(chan *workItem)
@@ -40,6 +43,10 @@ func newWorkerPool(ctx context.Context, logger *slog.Logger, numWorkers int) *wo
 	return wp
 }
 
+// Tasks the worker pool with executing the provided handler job using the provided handler.
+// This call blocks until the job has been picked up by a worker in the pool.
+// When the work is executed, it also applies the retry policy.
+// The worker won't pick up new work until the work is completed successfully or abandoned.
 func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, o map[string]*pipe, retryPolicy *retryPolicy) error {
 	f := func() error {
 		numAttempts := 0
@@ -120,17 +127,24 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 	}
 }
 
+// Waits until all workers in the pool has stopped, then:
+// - Closes the "stopped" channel so that other processes know all the workers have stopped
+// - Closes the work channel, as no new work will be sent to it
 func (p *workerPool) stoppedMonitor() {
 	p.wg.Wait()
 	close(p.stopped)
 	close(p.workChan)
 }
 
+// A worker that makes up part of the pool and picks up work to execute
 type worker struct {
 	input chan *workItem
 	ctx   context.Context
 }
 
+// Creates a new worker.
+// The provided Context is cancelled when the worker should stop.
+// The provided WaitGroup is used to signal when the worker has stopped.
 func newWorker(ctx context.Context, wg *sync.WaitGroup, input chan *workItem) *worker {
 	w := &worker{
 		input: input,
@@ -141,6 +155,7 @@ func newWorker(ctx context.Context, wg *sync.WaitGroup, input chan *workItem) *w
 	return w
 }
 
+// Processing loop for the worker executing work.
 func (w *worker) run() {
 	var i *workItem
 	var err error
@@ -165,11 +180,15 @@ func (w *worker) run() {
 	}
 }
 
+// Represents a unit of work to be executed.
 type workItem struct {
-	f  func() error
-	wg *util.ContextWaitGroup
+	f  func() error           // The function to execute to do the work
+	wg *util.ContextWaitGroup // Signals when the work is complete
 }
 
+// Creates a new work item using the provided work function.
+// The provided ContextWaitGroup is referenced by components to wait for in-progress work to
+// finish before stopping the component during shutdown.
 func newWorkItem(f func() error, wg *util.ContextWaitGroup) *workItem {
 	return &workItem{
 		f:  f,
