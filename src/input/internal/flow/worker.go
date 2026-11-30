@@ -4,6 +4,7 @@ import (
 	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/wait"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
+	"fmt"
 	"log/slog"
 	"sync"
 )
@@ -65,7 +66,12 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 					// Send the results to the correct pipes for that flow (in the case of split handlers)
 					for _, w := range v.results {
 						if pipe, ok := o[w.flowName]; !ok {
-							// TODO log an error
+							p.logger.Error(
+								"Split handler attempted to trigger non-existqnt flow",
+								"handlerName",
+								h.name,
+								"requestedFlow",
+								w.flowName)
 						} else {
 							pipe.send(p.ctx, w.value)
 						}
@@ -110,7 +116,15 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 						return err
 					}
 				} else {
-					// TODO log an error here - failed handle but no error handler
+					msgIds := ""
+					for _, v := range job.msgs {
+						msgIds += fmt.Sprintf(", %v", v.id)
+					}
+
+					p.logger.Error(
+						"Message handling failed - abandoning message",
+						"messageIds", msgIds,
+						"numAttempts", numAttempts)
 				}
 			}
 
