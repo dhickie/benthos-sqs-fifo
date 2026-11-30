@@ -110,7 +110,7 @@ func TestComponents_CanHaveNoOutput(t *testing.T) {
 	defer mu.Unlock()
 	inP.send(t.Context(), in)
 	cond.Wait()
-	close(inP.sendChan())
+	inP.close()
 
 	// Assert
 	<-c.stopped
@@ -130,7 +130,7 @@ func TestComponent_CanHaveOptionalOutputs(t *testing.T) {
 
 		return results
 	})
-	defer close(inP.sendChan())
+	inP.close()
 
 	// Act
 	inP.send(t.Context(), in...)
@@ -160,7 +160,7 @@ func TestComponent_CanHaveMultipleOutputs(t *testing.T) {
 		return out
 	}
 	_, inP, outP1, outP2 := createMultiOutputComponent(t.Context(), f)
-	defer close(inP.sendChan())
+	defer inP.close()
 
 	// Act
 	inP.send(t.Context(), in...)
@@ -181,7 +181,7 @@ func TestComponent_Stops_AndClosesOutputPipe_WhenInputPipeHasClosed(t *testing.T
 	c, inP, outP := createComponent(t.Context(), itoaBatch)
 
 	// Act
-	close(inP.sendChan())
+	inP.close()
 
 	// Assert
 	_, ok := <-c.stopped
@@ -214,10 +214,10 @@ func TestComponent_WaitsToStop_UntilAllInputPipesAreClosed(t *testing.T) {
 	c, inP, outP := createMultiHandlerComponent(t.Context(), itoaBatch, reverseBatch)
 
 	// Act
-	close(inP[0].sendChan())
+	inP[0].close()
 	_ = inP[1].send(t.Context(), input...)
 	result, _ := outP[1].receive(t.Context())
-	close(inP[1].sendChan())
+	inP[1].close()
 
 	// Assert
 	for i, v := range result.msgs {
@@ -243,7 +243,7 @@ func TestComponent_WaitsForWorkToFinish_BeforeStopping(t *testing.T) {
 	// Act
 	_ = inP.send(t.Context(), input...)
 	started.WaitForValue(t.Context(), true)
-	close(inP.sendChan())
+	inP.close()
 	err := wait.Until(t.Context(), func(_ context.Context) (bool, error) {
 		<-c.stopped
 		return true, nil
@@ -263,7 +263,7 @@ func TestComponent_SendsToErrorPipe_AfterFailure(t *testing.T) {
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
 	_, inP, _, errorP := createErrorComponent(t.Context(), f, 1, 1)
-	defer close(inP.sendChan())
+	defer inP.close()
 
 	// Act
 	_ = inP.send(t.Context(), input...)
@@ -285,7 +285,7 @@ func TestComponent_RetriesHandler_UpToMaxAttempts(t *testing.T) {
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
 	_, inP, _, errorP := createErrorComponent(t.Context(), f, maxAttempts, 1)
-	defer close(inP.sendChan())
+	defer inP.close()
 
 	// Act
 	_ = inP.send(t.Context(), input...)
@@ -308,7 +308,7 @@ func TestComponent_IgnoresErrors_IfNoErrorPipeIsDefined(t *testing.T) {
 
 	// Act
 	_ = inP.send(t.Context(), input...)
-	close(inP.sendChan())
+	inP.close()
 	<-c.stopped
 
 	// Assert

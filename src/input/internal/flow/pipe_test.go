@@ -22,7 +22,7 @@ var rng = test.NewRng(0)
 func TestSendAndReceive_UseSameTypeForMessage(t *testing.T) {
 	// Arrange
 	p := makePipe()
-	defer p.close(t.Context())
+	defer p.close()
 	m := buildMessage()
 
 	// Act
@@ -43,7 +43,7 @@ func TestSendAndReceive_UseSameTypeForMessage(t *testing.T) {
 func TestSendAndReceive_SendsAndReceivesTheSameMessage(t *testing.T) {
 	// Arrange
 	p := makePipe()
-	defer p.close(t.Context())
+	defer p.close()
 	m := buildMessage()
 
 	// Act
@@ -69,11 +69,11 @@ func TestSendAndReceive_SendsAndReceivesTheSameMessage(t *testing.T) {
 func TestChannels_CanSendAndReceiveMessages(t *testing.T) {
 	// Arrange
 	p := makePipe()
-	defer p.close(t.Context())
+	defer p.close()
 	m := buildMessage()
 
 	// Act
-	p.sendChan() <- []any{m}
+	p.send(t.Context(), []any{m})
 	rM := <-p.receiveChan()
 
 	// Assert
@@ -84,7 +84,7 @@ func TestReceive_ReceivesBatchedInput(t *testing.T) {
 	// Arrange
 	bSize := 10
 	p := makeBatchPipe(bSize, time.Duration(1)*time.Minute)
-	defer p.close(t.Context())
+	defer p.close()
 	m := buildMessages(bSize)
 	for i := range bSize {
 		if err := p.send(t.Context(), m[i]); err != nil {
@@ -106,7 +106,7 @@ func TestReceive_ReceivesUnfilledBatchAfterBatchPeriod(t *testing.T) {
 	// Arrange
 	bSize := 10
 	p := makeBatchPipe(bSize, time.Duration(1)*time.Millisecond)
-	defer p.close(t.Context())
+	defer p.close()
 	m := buildMessage()
 	if err := p.send(t.Context(), m); err != nil {
 		t.Fatal(err)
@@ -337,7 +337,7 @@ func startCloseRoutine(ctx context.Context, t *testing.T, ch *pipe) *sync.WaitGr
 	c := util.NewAsyncCond()
 	wg.Go(func() {
 		c.Signal()
-		ch.close(ctx)
+		ch.close()
 	})
 	if err := c.Wait(ctx); err != nil { // Wait for the goroutine to start
 		t.Fatal(err)

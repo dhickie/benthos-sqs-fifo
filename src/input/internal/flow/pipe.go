@@ -128,10 +128,12 @@ func (c *pipe) send[T any](ctx context.Context, m ...T) error {
 	}
 }
 
-// Returns the input channel for the pipe.
-// Closing the channel will asynchronously gracefully close the pipe.
-func (c *pipe) sendChan() chan<- []any {
-	return c.input
+// Closes the input channel for the pipe, indicating that the pipe is closing any no new messages
+// will be sent to it.
+// The output channel will close when the pipe is empty.
+// Does not block while waiting for the pipe to close.
+func (c *pipe) close() {
+	close(c.input)
 }
 
 // Receives the next batch of messages from the pipe, blocking until one is available, in the form
@@ -161,43 +163,6 @@ func (c *pipe) receive(ctx context.Context) (*handlerJob, error) {
 // or if the pipe is forcefully closed.
 func (c *pipe) receiveChan() <-chan *handlerJob {
 	return c.output
-}
-
-// Initiates a graceful closure of the pipe, and blocks until any remaining messages in the pipe have been
-// received.
-// Any attempts to send more messages while the pipe is closing will panic.
-// If the context provided to close is cancelled while waiting, the pipe is forcefully closed and any
-// pending messages are lost.
-func (c *pipe) close(ctx context.Context) {
-	// TODO - rework this - closure should return immediately and signal completion via a channel
-	c.closeLock.Lock()
-	defer c.closeLock.Unlock()
-
-	c.logger.Debug("Pipe closing", logPropPipeName, c.name)
-
-	if c.closed {
-		c.logger.Debug("Pipe already closed", logPropPipeName, c.name)
-		return
-	}
-
-	// Initiate the closure
-	c.closeInitChan <- struct{}{}
-
-	// Wait for either the closure to finish, or the context to be cancelled
-	select {
-	case <-ctx.Done():
-		c.logger.Debug("Context cancelled while waiting for graceful closure", logPropPipeName, c.name)
-	case <-c.outputStoppedChan:
-		c.logger.Debug("Pipe closed gracefully", logPropPipeName, c.name)
-	}
-
-	// Cancel the lifetime context
-	c.cancel()
-
-	// Wait for all the loops to exit
-	c.wg.Wait()
-	c.closed = true
-	c.logger.Debug("Pipe closure complete", logPropPipeName, c.name)
 }
 
 // Loop that manages the closure of the pipe, ensuring graceful termination

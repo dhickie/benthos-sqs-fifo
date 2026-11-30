@@ -149,7 +149,7 @@ func (c *component) processLoop() {
 				return
 			}
 			for _, p := range out {
-				close(p.sendChan())
+				p.close()
 			}
 			if len(c.rChan) == 1 {
 				// That was the last open channel, kill the loop
