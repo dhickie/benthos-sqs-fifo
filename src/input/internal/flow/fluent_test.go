@@ -11,6 +11,7 @@ import (
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFluentApi_CanCreateSimpleHandler(t *testing.T) {
@@ -178,6 +179,7 @@ func TestFluentApi_CanCreateApp_WithSimpleFlow(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	tr := NewManualTrigger[int]()
 	a := App("myApp").
 		WithFlow(
 			Flow[int]("myFlow").
@@ -196,20 +198,19 @@ func TestFluentApi_CanCreateApp_WithSimpleFlow(t *testing.T) {
 
 							return nil
 						}),
-				),
+				).
+				WithTrigger(tr),
 		)
 	built, err := a.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	defer built.Stop(t.Context())
+
 	// Act
-	if f, err := built.GetFlow[int]("myFlow"); err != nil {
-		t.Fatal("Error getting flow from app")
-	} else {
-		f.Trigger(t.Context(), in)
-		cond.Wait()
-	}
+	require.NoError(t, tr.Trigger(t.Context(), in))
+	cond.Wait()
 
 	// Assert
 	assert.Equal(t, expectedOut, actualOut)
@@ -232,6 +233,7 @@ func TestFluentApi_CanCreateApp_WhichRetriesFailures(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	tr := NewManualTrigger[int]()
 	a := App(aName).
 		WithFlow(
 			Flow[int](fName).
@@ -258,20 +260,19 @@ func TestFluentApi_CanCreateApp_WhichRetriesFailures(t *testing.T) {
 
 							return nil
 						}),
-				),
+				).
+				WithTrigger(tr),
 		)
 	built, err := a.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	defer built.Stop(t.Context())
+
 	// Act
-	if f, err := built.GetFlow[int](fName); err != nil {
-		t.Fatal("Error getting flow from app")
-	} else {
-		f.Trigger(t.Context(), in)
-		cond.Wait()
-	}
+	require.NoError(t, tr.Trigger(t.Context(), in))
+	cond.Wait()
 
 	// Assert
 	assert.Equal(t, expectedOut, actualOut)
@@ -289,6 +290,7 @@ func TestFluentApi_CanCreateApp_WhichTriggersErrorFlow(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	errTrigger := NewManualTrigger[int]()
 	errFlow := Flow[int]("errorFlow").
 		WithHandler(
 			Handler[int, string]("itoa").
@@ -304,8 +306,10 @@ func TestFluentApi_CanCreateApp_WhichTriggersErrorFlow(t *testing.T) {
 					cond.Signal()
 					return nil
 				}),
-		)
+		).
+		WithTrigger(errTrigger)
 
+	mainTrigger := NewManualTrigger[int]()
 	a := App("testApp").
 		WithFlow(
 			Flow[int]("mainFlow").
@@ -317,7 +321,8 @@ func TestFluentApi_CanCreateApp_WhichTriggersErrorFlow(t *testing.T) {
 						WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
 							return c.Error(i, errors.New("uh oh"))
 						}),
-				),
+				).
+				WithTrigger(mainTrigger),
 		).
 		WithFlow(errFlow) // Also test that we can use the same flow multiple times in an app
 
@@ -326,20 +331,14 @@ func TestFluentApi_CanCreateApp_WhichTriggersErrorFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Act & Assert
-	f1, err := built.GetFlow[int]("mainFlow")
-	if err != nil {
-		t.Fatal("Error getting main flow from app")
-	}
-	f1.Trigger(t.Context(), in)
+	defer built.Stop(t.Context())
+
+	// Act
+	require.NoError(t, mainTrigger.Trigger(t.Context(), in))
 	cond.Wait()
 	actualOut1 := actualOut
 
-	f2, err := built.GetFlow[int]("errorFlow")
-	if err != nil {
-		t.Fatal("Error getting error flow from app")
-	}
-	f2.Trigger(t.Context(), in)
+	require.NoError(t, errTrigger.Trigger(t.Context(), in))
 	cond.Wait()
 	actualOut2 := actualOut
 
@@ -362,12 +361,14 @@ func TestFluentApi_CanCreateApp_WithFlowThatTriggersOtherFlow(t *testing.T) {
 					return nil
 				}),
 		)
+	tr := NewManualTrigger[int]()
 	startFlow := Flow[int]("itoaFlow").
 		WithHandler(
 			Handler[int, string]("itoaHandler").
 				WithHandleFunc(itoa),
 		).
-		WithFlow(endFlow)
+		WithFlow(endFlow).
+		WithTrigger(tr)
 
 	app, err := App("app").
 		WithFlow(startFlow).
@@ -376,13 +377,10 @@ func TestFluentApi_CanCreateApp_WithFlowThatTriggersOtherFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	flow, err := app.GetFlow[int]("itoaFlow")
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer app.Stop(t.Context())
 
 	// Act
-	flow.Trigger(t.Context(), input)
+	require.NoError(t, tr.Trigger(t.Context(), input))
 	output := <-outputChan
 
 	// Assert
@@ -398,6 +396,7 @@ func TestFluentApi_CanCreateApp_WithHandlersGroupedIntoComponents(t *testing.T) 
 	var handler2Finish time.Time
 	var handler4Finish time.Time
 
+	tr1 := NewManualTrigger[int]()
 	f1 := Flow[int]("flow1").
 		WithHandler(
 			Handler[int, string]("handler1").
@@ -412,7 +411,9 @@ func TestFluentApi_CanCreateApp_WithHandlersGroupedIntoComponents(t *testing.T) 
 					f1Finish <- struct{}{}
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr1)
+	tr2 := NewManualTrigger[int]()
 	f2 := Flow[int]("flow2").
 		WithHandler(
 			Handler[int, string]("handler3").
@@ -425,7 +426,8 @@ func TestFluentApi_CanCreateApp_WithHandlersGroupedIntoComponents(t *testing.T) 
 					f2Finish <- struct{}{}
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr2)
 	a, err := App("myApp").
 		WithFlow(f1).
 		WithFlow(f2).
@@ -439,22 +441,15 @@ func TestFluentApi_CanCreateApp_WithHandlersGroupedIntoComponents(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	f1Built, err := a.GetFlow[int]("flow1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f2Built, err := a.GetFlow[int]("flow2")
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer a.Stop(t.Context())
 
 	// Act
-	if err = f1Built.Trigger(t.Context(), 123); err != nil { // Trigger the first flow and wait for handler2 to start
+	if err = tr1.Trigger(t.Context(), 123); err != nil { // Trigger the first flow and wait for handler2 to start
 		t.Fatal(err)
 	}
 	<-f1Started
 
-	if err = f2Built.Trigger(t.Context(), 456); err != nil { // Trigger the second flow, and allow time for handler4 to fire (if something isn't working)
+	if err = tr2.Trigger(t.Context(), 456); err != nil { // Trigger the second flow, and allow time for handler4 to fire (if something isn't working)
 		t.Fatal(err)
 	}
 	wait.For(t.Context(), time.Second)
@@ -492,6 +487,7 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 				},
 				),
 		)
+	tr := NewManualTrigger[int]()
 	f := Flow[int]("flow1").
 		WithHandler(
 			SplitHandler[int]("splitHandler").
@@ -507,20 +503,18 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 
 					return c.Split(m, results...)
 				}),
-		)
+		).
+		WithTrigger(tr)
 	app, err := App("splitApp").
 		WithFlow(f).
 		Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-	flow, err := app.GetFlow[int]("flow1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer app.Stop(t.Context())
 
 	// Act
-	flow.Trigger(t.Context(), input...)
+	require.NoError(t, tr.Trigger(t.Context(), input...))
 	itoaOutput := <-itoaChan
 	addOutput := <-addChan
 
@@ -529,60 +523,9 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 	assert.Equal(t, expectedAddOutput, addOutput)
 }
 
-func TestFluentApi_ReturnsErrorIfFlowDoesntExist(t *testing.T) {
-	// Arrange
-	aName := uuid.New().String()
-	fName := uuid.New().String()
-	hName := uuid.New().String()
-
-	a := App(aName).
-		WithFlow(
-			Flow[string](fName).
-				WithHandler(
-					EndHandler[string](hName).
-						WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
-							return nil
-						}),
-				),
-		)
-	built, err := a.Build()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Act
-	_, err = built.GetFlow[string](fName + "1")
-
-	// Assert
-	assert.Error(t, err)
-}
-
-func TestFluentApi_ReturnsErrorIfFlowHasDifferentTriggerType(t *testing.T) {
-	// Arrange
-	aName := uuid.New().String()
-	fName := uuid.New().String()
-	hName := uuid.New().String()
-
-	a := App(aName).
-		WithFlow(
-			Flow[string](fName).
-				WithHandler(
-					EndHandler[string](hName).
-						WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
-							return nil
-						}),
-				),
-		)
-	built, err := a.Build()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Act
-	_, err = built.GetFlow[int](fName)
-
-	// Assert
-	assert.Error(t, err)
+func TestFluentApi_ReturnsErrorIfTriggerHasNotStarted(t *testing.T) {
+	tr := NewManualTrigger[string]()
+	assert.Error(t, tr.Trigger(t.Context(), "input"))
 }
 
 func TestFluentApi_ReturnsError_IfAppContainsHandlersWithDuplicateNames(t *testing.T) {
@@ -754,6 +697,7 @@ func TestBuiltApp_WaitsForRunningHandlersToFinish_BeforeClosingApp(t *testing.T)
 	startChan := make(chan struct{}, 1)
 	continueChan := make(chan struct{}, 1)
 
+	tr := NewManualTrigger[int]()
 	flow := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
@@ -762,7 +706,8 @@ func TestBuiltApp_WaitsForRunningHandlersToFinish_BeforeClosingApp(t *testing.T)
 					<-continueChan
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr)
 
 	app, err := App("app").
 		WithFlow(flow).
@@ -772,11 +717,7 @@ func TestBuiltApp_WaitsForRunningHandlersToFinish_BeforeClosingApp(t *testing.T)
 	}
 
 	// Act
-	f, err := app.GetFlow[int]("flow1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Trigger(t.Context(), 1)
+	require.NoError(t, tr.Trigger(t.Context(), 1))
 	<-startChan
 
 	var result bool
@@ -799,6 +740,7 @@ func TestBuiltApp_ForceCloses_WhenContextIsCancelled(t *testing.T) {
 	// Arrange
 	startedChan := make(chan struct{}, 1)
 	continueChan := make(chan struct{}, 1)
+	tr := NewManualTrigger[int]()
 	flow := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
@@ -807,7 +749,8 @@ func TestBuiltApp_ForceCloses_WhenContextIsCancelled(t *testing.T) {
 					<-continueChan
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr)
 
 	app, err := App("app").
 		WithFlow(flow).
@@ -817,11 +760,7 @@ func TestBuiltApp_ForceCloses_WhenContextIsCancelled(t *testing.T) {
 	}
 
 	// Act
-	f, err := app.GetFlow[int]("flow1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Trigger(t.Context(), 1)
+	require.NoError(t, tr.Trigger(t.Context(), 1))
 	<-startedChan
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -838,6 +777,7 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 	continueChan1 := make(chan struct{}, 1)
 	startedChan2 := make(chan struct{}, 1)
 	continueChan2 := make(chan struct{}, 1)
+	tr1 := NewManualTrigger[int]()
 	flow1 := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
@@ -846,7 +786,9 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 					<-continueChan1
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr1)
+	tr2 := NewManualTrigger[int]()
 	flow2 := Flow[int]("flow2").
 		WithHandler(
 			EndHandler[int]("handler2").
@@ -855,7 +797,8 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 					<-continueChan2
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr2)
 
 	app, err := App("app").
 		WithFlow(flow1).
@@ -870,18 +813,9 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 		t.Fatal(err)
 	}
 
-	f1, err := app.GetFlow[int]("flow1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f2, err := app.GetFlow[int]("flow2")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// Act
-	f1.Trigger(t.Context(), 1)
-	f2.Trigger(t.Context(), 1)
+	require.NoError(t, tr1.Trigger(t.Context(), 1))
+	require.NoError(t, tr2.Trigger(t.Context(), 1))
 	<-startedChan1
 	<-startedChan2
 
@@ -907,6 +841,7 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 	// Arrange
 	started := make(chan struct{}, 1)
 	cont := make(chan struct{}, 1)
+	tr := NewManualTrigger[int]()
 	flow := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
@@ -915,7 +850,8 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 					<-cont
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr)
 
 	app, err := App("app").
 		WithFlow(flow).
@@ -924,13 +860,8 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f, err := app.GetFlow[int]("flow1")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// Act
-	err = f.Trigger(t.Context(), 1)
+	err = tr.Trigger(t.Context(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -944,7 +875,7 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = f.Trigger(t.Context(), 1)
+	err = tr.Trigger(t.Context(), 1)
 	cont <- struct{}{}
 
 	// Assert

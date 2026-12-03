@@ -188,19 +188,6 @@ func TestPipe_BatchesMessagesIntoHandlerJobWithCorrectContext(t *testing.T) {
 	assert.Equal(t, input[1], job.msgs[1].value)
 }
 
-func Test(t *testing.T) {
-	ch := make(chan string)
-	ctx := context.Background()
-	close(ch)
-
-	select {
-	case <-ctx.Done():
-		fmt.Print("foo")
-	case ch <- "bar":
-		fmt.Print("ba")
-	}
-}
-
 func TestPipe_UnderHighLoad(t *testing.T) {
 	const nPipes = 100
 	const nMsgsPerPipe = 10000

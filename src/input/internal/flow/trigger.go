@@ -119,7 +119,7 @@ func (t *ManualTrigger[T]) Stop(_ context.Context) {
 // This method returns an error if the trigger isn't currently running.
 func (t *ManualTrigger[T]) Trigger(ctx context.Context, data ...T) error {
 	t.startLock.RLock()
-	defer t.startLock.Unlock()
+	defer t.startLock.RUnlock()
 
 	if !t.started {
 		return errors.New("Cannot trigger a flow if the trigger hasn't been started")

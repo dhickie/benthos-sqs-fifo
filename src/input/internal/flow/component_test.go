@@ -130,7 +130,7 @@ func TestComponent_CanHaveOptionalOutputs(t *testing.T) {
 
 		return results
 	})
-	inP.close()
+	defer inP.close()
 
 	// Act
 	inP.send(t.Context(), in...)
