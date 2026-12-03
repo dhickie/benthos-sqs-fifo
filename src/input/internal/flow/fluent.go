@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// TODO - Triggers in fluent API
+// TODO - Setting initial state of flow
+
 // App returns an AppBuilder instance with the provided name.
 // Call the methods on the AppBuilder to define its flows and components, followed by Build() to build and start the app.
 func App(name string) *AppBuilder {
@@ -197,6 +200,7 @@ func (a *AppBuilder) validate() *validationResult {
 // Build builds the app using the configured flows, handlers and components, and starts all processing loops.
 // If the AppBuilder instance is configured correctly, it will return a BuiltApp instance for the app.
 // If there are issues with the configuration, it returns an aggregate error with all found validation failures.
+// This call will panic if the triggers for any of the flows fail to start.
 func (a *AppBuilder) Build() (*BuiltApp, error) {
 	handlerMap := make(map[string]*handlerCoupling) // Map of handler names to couplings
 	flowMap := make(map[string][]*handlerCoupling)  // Map of flow names to coupling collections
@@ -250,6 +254,8 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 
 	// Build the flow objects
 	flows := make(map[string]*flow)
+	triggerStartMap := make(map[*flow]func(context.Context, *builtFlow, *slog.Logger) error)
+	triggerStopFuncs := make([]func(context.Context), 0, len(a.flows))
 	for _, v := range a.flows {
 		inputPipe := flowMap[v.name][0].inputPipe
 		endComponent := componentMap[flowMap[v.name][len(flowMap[v.name])-1].handler.name]
@@ -259,26 +265,52 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 			inputPipe:    inputPipe,
 			endComponent: endComponent,
 		}
+
+		if v.triggerStartFunc != nil && v.triggerStopFunc != nil {
+			triggerStartMap[flow] = v.triggerStartFunc
+			triggerStopFuncs = append(triggerStopFuncs, v.triggerStopFunc)
+		}
+
 		flows[v.name] = flow
 	}
 
 	stopping := false
-	return &BuiltApp{
-		name:       a.name,
-		flows:      flows,
-		components: components,
-		ctx:        ctx,
-		cancel:     cancel,
-		stopLock:   &sync.RWMutex{},
-		stopping:   &stopping,
-	}, nil
+	builtApp := &BuiltApp{
+		name:             a.name,
+		flows:            flows,
+		triggerStopFuncs: triggerStopFuncs,
+		components:       components,
+		ctx:              ctx,
+		cancel:           cancel,
+		stopLock:         &sync.RWMutex{},
+		stopping:         &stopping,
+	}
+
+	// Start all the triggers, with a 10 second timeout (for now)
+	for k, v := range triggerStartMap {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(10)*time.Second)
+		builtFlow := &builtFlow{
+			flow:     k,
+			stopLock: builtApp.stopLock,
+			stopping: builtApp.stopping,
+		}
+		if err := v(ctx, builtFlow, a.logger); err != nil {
+			err := fmt.Sprintf("Trigger for flow %v failed to start with error %v", builtFlow.flow.name, err.Error())
+			panic(err)
+		}
+		cancel()
+	}
+
+	return builtApp, nil
 }
 
 type flowBuilder struct {
-	name           string
-	triggerT       reflect.Type
-	handlers       []*completedHandlerBuilder
-	continuingFlow *flowBuilder
+	name             string
+	triggerT         reflect.Type
+	handlers         []*completedHandlerBuilder
+	continuingFlow   *flowBuilder
+	triggerStartFunc func(context.Context, *builtFlow, *slog.Logger) error
+	triggerStopFunc  func(context.Context)
 }
 
 // FlowBuilder exposes methods for building a flow out of handlers, or using the flow to trigger
@@ -300,6 +332,14 @@ func (fb *FlowBuilder[Tinit, Tnext]) WithHandler[Tout any](hb *CompletedHandlerB
 func (fb *FlowBuilder[Tinit, Tnext]) WithFlow(endingFb *FlowBuilder[Tnext, NilType]) *FlowBuilder[Tinit, NilType] {
 	fb.continuingFlow = (*flowBuilder)(endingFb)
 	return fb.toNextBuilder[NilType]()
+}
+
+func (fb *FlowBuilder[Tinit, Tnext]) WithTrigger(trigger Trigger[Tinit]) *FlowBuilder[Tinit, Tnext] {
+	fb.triggerStartFunc = func(ctx context.Context, flow *builtFlow, logger *slog.Logger) error {
+		return trigger.Start(ctx, (*BuiltFlow[Tinit])(flow), logger)
+	}
+	fb.triggerStopFunc = trigger.Stop
+	return fb
 }
 
 func (fb *FlowBuilder[Tinit, Tnext]) toNextBuilder[Tnextnext any]() *FlowBuilder[Tinit, Tnextnext] {
@@ -339,6 +379,7 @@ func (fb *flowBuilder) validate(handlerNames *util.Set[string], inProg *util.Set
 		return r
 	}
 
+	// Check handlers and continuing flows
 	if len(fb.handlers) == 0 {
 		r.addError("Flow %v must contain at least 1 handler", fb.name)
 	}
@@ -1042,32 +1083,14 @@ func (c *ComponentBuilder) validate(handlerNames *util.Set[string], usedHandlers
 // BuiltApp is an app that has been built from an AppBuilder by calling Build().
 // All processing loops are active, and will continue to run until Stop() has been called.
 type BuiltApp struct {
-	name       string
-	flows      map[string]*flow
-	components []*component
-	ctx        context.Context // Lifetime context
-	cancel     context.CancelFunc
-	stopLock   *sync.RWMutex
-	stopping   *bool
-}
-
-// GetFlow returns the flow with the specified name, for triggering with messages.
-// T is the type of data that triggers the flow, and must match the data type provided when
-// building the flow.
-// Returns the built flow, or an error if there is no flow with the provided name, or T does not
-// match the data type that was provided when the flow was configured.
-func (a *BuiltApp) GetFlow[T any](name string) (*BuiltFlow[T], error) {
-	if f, ok := a.flows[name]; !ok {
-		return nil, errors.New("Flow doesn't exist")
-	} else if f.triggerT != reflect.TypeFor[T]() {
-		return nil, errors.New("Flow doesn't have requested type")
-	} else {
-		return &BuiltFlow[T]{
-			flow:     f,
-			stopLock: a.stopLock,
-			stopping: a.stopping,
-		}, nil
-	}
+	name             string
+	flows            map[string]*flow
+	triggerStopFuncs []func(context.Context)
+	components       []*component
+	ctx              context.Context // Lifetime context
+	cancel           context.CancelFunc
+	stopLock         *sync.RWMutex
+	stopping         *bool
 }
 
 // Stop stops the app and shuts down all processing loops. Once called, any attempts to trigger
@@ -1081,6 +1104,11 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 	a.stopLock.Lock()
 	*a.stopping = true
 	a.stopLock.Unlock()
+
+	// Stop all the triggers
+	for _, v := range a.triggerStopFuncs {
+		v(ctx)
+	}
 
 	// Close all the input pipes to prevent the flows being triggered any more
 	stopChans := make([]*<-chan struct{}, 0, len(a.flows))
@@ -1123,13 +1151,16 @@ func (f *flow) trigger(ctx context.Context, data ...any) error {
 	return f.inputPipe.send(ctx, data...)
 }
 
-// BuiltFlow represents a single flow that form part of a running BuiltApp.
-// It exposes a method for triggering the flow with new data.
-type BuiltFlow[T any] struct {
+// Non-generic version for internal use
+type builtFlow struct {
 	flow     *flow
 	stopLock *sync.RWMutex
 	stopping *bool
 }
+
+// BuiltFlow represents a single flow that form part of a running BuiltApp.
+// It exposes a method for triggering the flow with new data.
+type BuiltFlow[T any] builtFlow
 
 // Triggers the flow by sending the provided data to the first handler in the flow.
 // Returns an error if the provided context is cancelled while waiting for the data

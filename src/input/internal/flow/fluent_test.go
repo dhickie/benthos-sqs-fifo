@@ -129,7 +129,7 @@ func TestFluentApi_CanCreateApp_WithBatchedFlow(t *testing.T) {
 	actualOut := make([]string, 3)
 
 	finishedChan := make(chan struct{}, 1)
-
+	tr := NewManualTrigger[int]()
 	f := Flow[int](fName).
 		WithHandler(
 			Handler[int, string](hName1).
@@ -147,21 +147,18 @@ func TestFluentApi_CanCreateApp_WithBatchedFlow(t *testing.T) {
 
 					return nil
 				}),
-		)
+		).
+		WithTrigger(tr)
 	a, err := App(aName).
 		WithFlow(f).
 		Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	bF, err := a.GetFlow[int](fName)
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer a.Stop(t.Context())
 
 	// Act
-	bF.Trigger(t.Context(), in...)
+	tr.Trigger(t.Context(), in...)
 	<-finishedChan
 
 	// Assert
