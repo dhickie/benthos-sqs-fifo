@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// TODO - Setting initial state of flow
-
 // App returns an AppBuilder instance with the provided name.
 // Call the methods on the AppBuilder to define its flows and components, followed by Build() to build and start the app.
 func App(name string) *AppBuilder {
@@ -202,6 +200,8 @@ func (a *AppBuilder) validate() *validationResult {
 // This call will panic if the triggers for any of the flows fail to start.
 func (a *AppBuilder) Build() (*BuiltApp, error) {
 	handlerMap := make(map[string]*handlerCoupling) // Map of handler names to couplings
+	groupedHandlers := util.NewSet[string]()        // Set of which handlers have already been grouped into components
+	initStateMap := make(map[string][]any)          // Map of handler namers to their initial states
 	flowMap := make(map[string][]*handlerCoupling)  // Map of flow names to coupling collections
 	inProg := util.NewSet[string]()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -218,7 +218,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 
 	// Build all the couplings between input pipes, output pipes and handlers for all flows
 	for _, v := range a.flows {
-		v.buildCouplings(a.logger, &flowMap, &handlerMap, inProg)
+		v.buildCouplings(a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
 	}
 
 	// Build components where multiple handlers have been grouped together, keeping track of which component each handler is in
@@ -233,7 +233,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 				panic(err)
 			}
 			couplings = append(couplings, coupling)
-			delete(handlerMap, c)
+			groupedHandlers.Add(c)
 		}
 
 		component := newComponent(ctx, a.logger, couplings, *v.maxConcurrency)
@@ -246,9 +246,11 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 
 	// Build a single component per remaining handler
 	for _, v := range handlerMap {
-		component := newComponent(ctx, a.logger, []*handlerCoupling{v}, 1)
-		components = append(components, component)
-		componentMap[v.handler.name] = component
+		if !groupedHandlers.Contains(v.handler.name) {
+			component := newComponent(ctx, a.logger, []*handlerCoupling{v}, 1)
+			components = append(components, component)
+			componentMap[v.handler.name] = component
+		}
 	}
 
 	// Build the flow objects
@@ -283,6 +285,12 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 		cancel:           cancel,
 		stopLock:         &sync.RWMutex{},
 		stopping:         &stopping,
+	}
+
+	// Send the initial state to the input pipes of each handler
+	for k, v := range initStateMap {
+		coupling := handlerMap[k]
+		coupling.inputPipe.send(ctx, v...)
 	}
 
 	// Start all the triggers, with a 10 second timeout (for now)
@@ -408,7 +416,13 @@ func (fb *flowBuilder) validate(handlerNames *util.Set[string], inProg *util.Set
 }
 
 // Only builds the association between input pipes, handlers and output pipes - building components is done further up the stack
-func (fb *flowBuilder) buildCouplings(logger *slog.Logger, flowMap *map[string][]*handlerCoupling, handlerMap *map[string]*handlerCoupling, inProg *util.Set[string]) []*handlerCoupling {
+func (fb *flowBuilder) buildCouplings(
+	logger *slog.Logger,
+	flowMap *map[string][]*handlerCoupling,
+	handlerMap *map[string]*handlerCoupling,
+	initStateMap *map[string][]any,
+	inProg *util.Set[string]) []*handlerCoupling {
+
 	if f, ok := (*flowMap)[fb.name]; ok {
 		// The flow's already been built, just return it
 		return f
@@ -427,7 +441,7 @@ func (fb *flowBuilder) buildCouplings(logger *slog.Logger, flowMap *map[string][
 	for _, v := range fb.handlers {
 		var errPipe *pipe
 		if v.errorFlow != nil {
-			errPipe = v.errorFlow.buildCouplings(logger, flowMap, handlerMap, inProg)[0].inputPipe
+			errPipe = v.errorFlow.buildCouplings(logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe
 		}
 		retryPolicy := newRetryPolicy(errPipe, *v.maxAttempts, *v.retryPeriod)
 
@@ -437,6 +451,7 @@ func (fb *flowBuilder) buildCouplings(logger *slog.Logger, flowMap *map[string][
 			retryPolicy: retryPolicy,
 		}
 		(*handlerMap)[coupling.handler.name] = coupling
+		(*initStateMap)[coupling.handler.name] = v.initialState
 		couplings = append(couplings, coupling)
 	}
 
@@ -444,10 +459,10 @@ func (fb *flowBuilder) buildCouplings(logger *slog.Logger, flowMap *map[string][
 	nextFlowPipes := make([]*pipe, 0)
 	lastHandler := fb.handlers[len(fb.handlers)-1]
 	if fb.continuingFlow != nil && len(lastHandler.continuingFlows) == 0 { // Flow is completed by a different flow
-		nextFlowPipes = append(nextFlowPipes, fb.continuingFlow.buildCouplings(logger, flowMap, handlerMap, inProg)[0].inputPipe)
+		nextFlowPipes = append(nextFlowPipes, fb.continuingFlow.buildCouplings(logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
 	} else if fb.continuingFlow == nil && len(lastHandler.continuingFlows) > 0 { // The flow ends with a split handler
 		for _, v := range lastHandler.continuingFlows {
-			nextFlowPipes = append(nextFlowPipes, v.buildCouplings(logger, flowMap, handlerMap, inProg)[0].inputPipe)
+			nextFlowPipes = append(nextFlowPipes, v.buildCouplings(logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
 		}
 	} else if fb.continuingFlow != nil && len(lastHandler.continuingFlows) == 0 { // The flow ends with another flow and a split handler - shouldn't be possible
 		err := fmt.Sprintf("Flow %v cannot be completed by another flow and end with a split handler", fb.name)
@@ -482,6 +497,7 @@ type completedHandlerBuilder struct {
 	retryPeriod     *time.Duration
 	errorFlow       *flowBuilder
 	continuingFlows []*flowBuilder
+	initialState    []any
 	build           func() *handler
 }
 
@@ -522,10 +538,11 @@ type CompletedHandlerBuilder[Tin, Tout any] completedHandlerBuilder
 // messages of one type, and returns messages of another type.
 // Tin is the data type sent to the handler, while Tout is the data type returned by the handler.
 type HandlerBuilder[Tin, Tout any] struct {
-	name        string
-	maxAttempts *int
-	retryPeriod *time.Duration
-	errorFlow   *flowBuilder
+	name         string
+	maxAttempts  *int
+	retryPeriod  *time.Duration
+	errorFlow    *flowBuilder
+	initialState []any
 }
 
 // WithBatching configures the handler to receive and return batches of messages instead of single messages.
@@ -534,12 +551,13 @@ type HandlerBuilder[Tin, Tout any] struct {
 // Returns a BatchHandlerBuilder in order to continue configuration of the handler.
 func (h *HandlerBuilder[Tin, Tout]) WithBatching(batchSize int, period time.Duration) *BatchHandlerBuilder[Tin, Tout] {
 	return &BatchHandlerBuilder[Tin, Tout]{
-		name:        h.name,
-		maxAttempts: h.maxAttempts,
-		retryPeriod: h.retryPeriod,
-		errorFlow:   h.errorFlow,
-		batchSize:   batchSize,
-		batchPeriod: period,
+		name:         h.name,
+		maxAttempts:  h.maxAttempts,
+		retryPeriod:  h.retryPeriod,
+		errorFlow:    h.errorFlow,
+		initialState: h.initialState,
+		batchSize:    batchSize,
+		batchPeriod:  period,
 	}
 }
 
@@ -587,6 +605,17 @@ func (h *HandlerBuilder[Tin, Tout]) WithErrorFlow(errFlow *FlowBuilder[Tin, NilT
 	return h
 }
 
+// WithInitialState specifies a set of data that should be sent to this handler as soon as the flow starts.
+func (h *HandlerBuilder[Tin, Tout]) WithInitialState(data ...Tin) *HandlerBuilder[Tin, Tout] {
+	init := make([]any, len(data))
+	for i, v := range data {
+		init[i] = v
+	}
+
+	h.initialState = init
+	return h
+}
+
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
@@ -598,6 +627,7 @@ func (h *HandlerBuilder[Tin, Tout]) WithHandleFunc(f func(context.Context, Handl
 		retryPeriod:     h.retryPeriod,
 		errorFlow:       h.errorFlow,
 		continuingFlows: make([]*flowBuilder, 0),
+		initialState:    h.initialState,
 		build: func() *handler {
 			return newHandler(h.name, f)
 		},
@@ -608,12 +638,13 @@ func (h *HandlerBuilder[Tin, Tout]) WithHandleFunc(f func(context.Context, Handl
 // batches of messages of one type, and returns batches of messages of another type.
 // Tin is the data type sent to the handler, while Tout is the data type returned by the handler.
 type BatchHandlerBuilder[Tin, Tout any] struct {
-	name        string
-	batchSize   int
-	batchPeriod time.Duration
-	maxAttempts *int
-	retryPeriod *time.Duration
-	errorFlow   *flowBuilder
+	name         string
+	batchSize    int
+	batchPeriod  time.Duration
+	maxAttempts  *int
+	retryPeriod  *time.Duration
+	errorFlow    *flowBuilder
+	initialState []any
 }
 
 // WithMaxAttempts configures the handler to abandon processing of a message once it has failed to be
@@ -660,6 +691,17 @@ func (h *BatchHandlerBuilder[Tin, Tout]) WithErrorFlow(errFlow *FlowBuilder[Tin,
 	return h
 }
 
+// WithInitialState specifies a set of data that should be sent to this handler as soon as the flow starts.
+func (h *BatchHandlerBuilder[Tin, Tout]) WithInitialState(data ...Tin) *BatchHandlerBuilder[Tin, Tout] {
+	init := make([]any, len(data))
+	for i, v := range data {
+		init[i] = v
+	}
+
+	h.initialState = init
+	return h
+}
+
 // WithHandleFunc specifies the function that will be invoked when this handler handles a batch of
 // messages.
 // Calling this method completes the handler specification, and no further function calls can be
@@ -672,6 +714,7 @@ func (h *BatchHandlerBuilder[Tin, Tout]) WithHandleFunc(f func(context.Context, 
 		retryPeriod:     h.retryPeriod,
 		errorFlow:       h.errorFlow,
 		continuingFlows: make([]*flowBuilder, 0),
+		initialState:    h.initialState,
 		build: func() *handler {
 			return newBatchHandler(h.name, f)
 		},
@@ -682,10 +725,11 @@ func (h *BatchHandlerBuilder[Tin, Tout]) WithHandleFunc(f func(context.Context, 
 // a single message of one type, and does not return any messages for further handlers.
 // Tin is the data type sent to the handler.
 type EndHandlerBuilder[Tin any] struct {
-	name        string
-	maxAttempts *int
-	retryPeriod *time.Duration
-	errorFlow   *flowBuilder
+	name         string
+	maxAttempts  *int
+	retryPeriod  *time.Duration
+	errorFlow    *flowBuilder
+	initialState []any
 }
 
 // WithBatching configures the handler to receive batches of messages instead of single messages.
@@ -694,12 +738,13 @@ type EndHandlerBuilder[Tin any] struct {
 // Returns a BatchEndHandlerBuilder in order to continue configuration of the handler.
 func (h *EndHandlerBuilder[Tin]) WithBatching(batchSize int, period time.Duration) *BatchEndHandlerBuilder[Tin] {
 	return &BatchEndHandlerBuilder[Tin]{
-		name:        h.name,
-		maxAttempts: h.maxAttempts,
-		retryPeriod: h.retryPeriod,
-		errorFlow:   h.errorFlow,
-		batchSize:   batchSize,
-		batchPeriod: period,
+		name:         h.name,
+		maxAttempts:  h.maxAttempts,
+		retryPeriod:  h.retryPeriod,
+		errorFlow:    h.errorFlow,
+		initialState: h.initialState,
+		batchSize:    batchSize,
+		batchPeriod:  period,
 	}
 }
 
@@ -747,6 +792,17 @@ func (h *EndHandlerBuilder[Tin]) WithErrorFlow(errFlow *FlowBuilder[Tin, NilType
 	return h
 }
 
+// WithInitialState specifies a set of data that should be sent to this handler as soon as the flow starts.
+func (h *EndHandlerBuilder[Tin]) WithInitialState(data ...Tin) *EndHandlerBuilder[Tin] {
+	init := make([]any, len(data))
+	for i, v := range data {
+		init[i] = v
+	}
+
+	h.initialState = init
+	return h
+}
+
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
@@ -758,6 +814,7 @@ func (h *EndHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, EndHandl
 		retryPeriod:     h.retryPeriod,
 		errorFlow:       h.errorFlow,
 		continuingFlows: make([]*flowBuilder, 0),
+		initialState:    h.initialState,
 		build: func() *handler {
 			return newEndHandler(h.name, f)
 		},
@@ -768,12 +825,13 @@ func (h *EndHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, EndHandl
 // batches of messages of one type, and does not return any messages for further handlers.
 // Tin is the data type sent to the handler.
 type BatchEndHandlerBuilder[Tin any] struct {
-	name        string
-	batchSize   int
-	batchPeriod time.Duration
-	maxAttempts *int
-	retryPeriod *time.Duration
-	errorFlow   *flowBuilder
+	name         string
+	batchSize    int
+	batchPeriod  time.Duration
+	maxAttempts  *int
+	retryPeriod  *time.Duration
+	errorFlow    *flowBuilder
+	initialState []any
 }
 
 // WithMaxAttempts configures the handler to abandon processing of a message once it has failed to be
@@ -820,6 +878,17 @@ func (h *BatchEndHandlerBuilder[Tin]) WithErrorFlow(errFlow *FlowBuilder[Tin, Ni
 	return h
 }
 
+// WithInitialState specifies a set of data that should be sent to this handler as soon as the flow starts.
+func (h *BatchEndHandlerBuilder[Tin]) WithInitialState(data ...Tin) *BatchEndHandlerBuilder[Tin] {
+	init := make([]any, len(data))
+	for i, v := range data {
+		init[i] = v
+	}
+
+	h.initialState = init
+	return h
+}
+
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
@@ -831,6 +900,7 @@ func (h *BatchEndHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, End
 		retryPeriod:     h.retryPeriod,
 		errorFlow:       h.errorFlow,
 		continuingFlows: make([]*flowBuilder, 0),
+		initialState:    h.initialState,
 		build: func() *handler {
 			return newBatchEndHandler(h.name, f)
 		},
@@ -848,6 +918,7 @@ type SplitHandlerBuilder[Tin any] struct {
 	retryPeriod     *time.Duration
 	errorFlow       *flowBuilder
 	continuingFlows []*flowBuilder
+	initialState    []any
 }
 
 // WithBatching configures the handler to receive batches of messages instead of single messages.
@@ -861,6 +932,7 @@ func (h *SplitHandlerBuilder[Tin]) WithBatching(batchSize int, period time.Durat
 		retryPeriod:     h.retryPeriod,
 		errorFlow:       h.errorFlow,
 		continuingFlows: h.continuingFlows,
+		initialState:    h.initialState,
 		batchSize:       batchSize,
 		batchPeriod:     period,
 	}
@@ -920,6 +992,17 @@ func (h *SplitHandlerBuilder[Tin]) WithFlow(flow *FlowBuilder[Tin, NilType]) *Sp
 	return h
 }
 
+// WithInitialState specifies a set of data that should be sent to this handler as soon as the flow starts.
+func (h *SplitHandlerBuilder[Tin]) WithInitialState(data ...Tin) *SplitHandlerBuilder[Tin] {
+	init := make([]any, len(data))
+	for i, v := range data {
+		init[i] = v
+	}
+
+	h.initialState = init
+	return h
+}
+
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
@@ -931,6 +1014,7 @@ func (h *SplitHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, SplitH
 		retryPeriod:     h.retryPeriod,
 		errorFlow:       h.errorFlow,
 		continuingFlows: h.continuingFlows,
+		initialState:    h.initialState,
 		build: func() *handler {
 			return newSplitHandler(h.name, f)
 		},
@@ -950,6 +1034,7 @@ type BatchSplitHandlerBuilder[Tin any] struct {
 	retryPeriod     *time.Duration
 	errorFlow       *flowBuilder
 	continuingFlows []*flowBuilder
+	initialState    []any
 }
 
 // WithMaxAttempts configures the handler to abandon processing of a message once it has failed to be
@@ -1006,6 +1091,17 @@ func (h *BatchSplitHandlerBuilder[Tin]) WithFlow(flow *FlowBuilder[Tin, NilType]
 	return h
 }
 
+// WithInitialState specifies a set of data that should be sent to this handler as soon as the flow starts.
+func (h *BatchSplitHandlerBuilder[Tin]) WithInitialState(data ...Tin) *BatchSplitHandlerBuilder[Tin] {
+	init := make([]any, len(data))
+	for i, v := range data {
+		init[i] = v
+	}
+
+	h.initialState = init
+	return h
+}
+
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
@@ -1017,6 +1113,7 @@ func (h *BatchSplitHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, S
 		retryPeriod:     h.retryPeriod,
 		errorFlow:       h.errorFlow,
 		continuingFlows: h.continuingFlows,
+		initialState:    h.initialState,
 		build: func() *handler {
 			return newBatchSplitHandler(h.name, f)
 		},

@@ -114,11 +114,9 @@ func newPipe(name string, bp *batchPolicy, logger *slog.Logger, flowName string,
 
 // Sends the provided message(s) to the pipe.
 // This will panic if the pipe is currently closing or has already closed.
-func (c *pipe) send[T any](ctx context.Context, m ...T) error {
+func (c *pipe) send(ctx context.Context, m ...any) error {
 	mConv := make([]any, len(m))
-	for i, v := range m {
-		mConv[i] = v
-	}
+	copy(mConv, m)
 
 	select {
 	case <-ctx.Done():

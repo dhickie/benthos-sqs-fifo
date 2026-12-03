@@ -19,7 +19,7 @@ var l = slog.Default()
 
 func TestComponent_CanReceiveAndCarryOutWork(t *testing.T) {
 	// Arrange
-	input := []int{1, 2, 3, 4, 5}
+	input := []any{1, 2, 3, 4, 5}
 	expectedOutput := []string{"1", "2", "3", "4", "5"}
 	_, inP, outP := createComponent(t.Context(), itoaBatch)
 
@@ -40,7 +40,7 @@ func TestComponent_CanReceiveAndCarryOutWork(t *testing.T) {
 
 func TestComponents_CanBeChainedTogether(t *testing.T) {
 	// Arrange
-	input := []int{123, 456}
+	input := []any{123, 456}
 	expectedOutput := []string{"321", "654"}
 	_, inP, outP := createComponentChain(t.Context(), itoaBatch, reverseBatch)
 
@@ -61,8 +61,8 @@ func TestComponents_CanBeChainedTogether(t *testing.T) {
 
 func TestComponents_CanContainMultipleHandlers(t *testing.T) {
 	// Arrange
-	in1 := []int{123, 456}
-	in2 := []string{"123", "456"}
+	in1 := []any{123, 456}
+	in2 := []any{"123", "456"}
 	expOut1 := []string{"123", "456"}
 	expOut2 := []string{"321", "654"}
 	_, inPipes, outPipes := createMultiHandlerComponent(t.Context(), itoaBatch, reverseBatch)
@@ -118,7 +118,7 @@ func TestComponents_CanHaveNoOutput(t *testing.T) {
 
 func TestComponent_CanHaveOptionalOutputs(t *testing.T) {
 	// Arrange
-	in := []int{1, 2}
+	in := []any{1, 2}
 	expectedOut := "2"
 	_, inP, outP := createComponent(t.Context(), func(_ context.Context, c HandlerContext[int, string], in []*Message[int]) []*HandlerResult[string] {
 		results := make([]*HandlerResult[string], 0)
@@ -144,7 +144,7 @@ func TestComponent_CanHaveOptionalOutputs(t *testing.T) {
 
 func TestComponent_CanHaveMultipleOutputs(t *testing.T) {
 	// Arrange
-	in := []int{1, 2}
+	in := []any{1, 2}
 	expectedOut1 := "1"
 	expectedOut2 := "2"
 	f := func(_ context.Context, c SplitHandlerContext[int], in []*Message[int]) []*SplitHandlerResult {
@@ -209,7 +209,7 @@ func TestComponent_Stops_WhenContextIsCancelled(t *testing.T) {
 
 func TestComponent_WaitsToStop_UntilAllInputPipesAreClosed(t *testing.T) {
 	// Arrange
-	input := []string{"123", "456"}
+	input := []any{"123", "456"}
 	expectedOutput := []string{"321", "654"}
 	c, inP, outP := createMultiHandlerComponent(t.Context(), itoaBatch, reverseBatch)
 
@@ -238,7 +238,7 @@ func TestComponent_WaitsForWorkToFinish_BeforeStopping(t *testing.T) {
 	cont := util.NewSyncValue(false)
 	workFunc := bigWorkFactory(started, cont)
 	c, inP, _ := createComponent(t.Context(), workFunc)
-	input := []int{123}
+	input := []any{123}
 
 	// Act
 	_ = inP.send(t.Context(), input...)
@@ -258,7 +258,7 @@ func TestComponent_WaitsForWorkToFinish_BeforeStopping(t *testing.T) {
 
 func TestComponent_SendsToErrorPipe_AfterFailure(t *testing.T) {
 	// Arrange
-	input := []int{123}
+	input := []any{123}
 	f := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
@@ -277,7 +277,7 @@ func TestComponent_SendsToErrorPipe_AfterFailure(t *testing.T) {
 
 func TestComponent_RetriesHandler_UpToMaxAttempts(t *testing.T) {
 	// Arrange
-	input := []int{123}
+	input := []any{123}
 	attempts := 0
 	maxAttempts := 2
 	f := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
@@ -297,7 +297,7 @@ func TestComponent_RetriesHandler_UpToMaxAttempts(t *testing.T) {
 
 func TestComponent_IgnoresErrors_IfNoErrorPipeIsDefined(t *testing.T) {
 	// Arrange
-	input := []int{123}
+	input := []any{123}
 	attempts := 0
 	maxAttempts := 2
 	f := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
@@ -317,7 +317,7 @@ func TestComponent_IgnoresErrors_IfNoErrorPipeIsDefined(t *testing.T) {
 
 func TestComponent_OnlyRetriesFailedMessagesFromBatch(t *testing.T) {
 	// Arrange
-	input := []int{1, 2}
+	input := []any{1, 2}
 	attempts1 := 0
 	attempts2 := 0
 	maxAttempts := 2

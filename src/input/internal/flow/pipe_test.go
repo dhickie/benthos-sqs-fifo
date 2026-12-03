@@ -167,7 +167,7 @@ func TestClose_ForceClosesPipeIfContextIsCancelled(t *testing.T) {
 
 func TestPipe_BatchesMessagesIntoHandlerJobWithCorrectContext(t *testing.T) {
 	// Arrange
-	input := []int{1, 2}
+	input := []any{1, 2}
 	currentFlow := "myFlow"
 	nextFlows := []string{"myFlow", "myOtherFlow"}
 	logger := slog.Default()

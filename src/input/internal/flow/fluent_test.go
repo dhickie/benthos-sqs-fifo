@@ -523,6 +523,40 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 	assert.Equal(t, expectedAddOutput, addOutput)
 }
 
+func TestFluentApi_CanCreateApp_WithInitialHandlerState(t *testing.T) {
+	// Arrange
+	var result string
+	finished := make(chan struct{}, 1)
+	flow := Flow[int]("flow1").
+		WithHandler(
+			Handler[int, string]("handler1").
+				WithHandleFunc(func(ctx context.Context, c HandlerContext[int, string], msg *Message[int]) *HandlerResult[string] {
+					result := strconv.Itoa(msg.Value())
+					return c.Success(msg, result)
+				}),
+		).
+		WithHandler(
+			EndHandler[string]("handler2").
+				WithInitialState("123").
+				WithHandleFunc(func(ctx context.Context, c EndHandlerContext[string], msg *Message[string]) *EndHandlerResult {
+					result = reverse(msg.Value())
+					finished <- struct{}{}
+					return nil
+				}),
+		)
+	app := App("app").
+		WithFlow(flow)
+
+	// Act
+	a, err := app.Build()
+	require.NoError(t, err)
+	defer a.Stop(t.Context())
+	<-finished
+
+	// Assert
+	assert.Equal(t, "321", result)
+}
+
 func TestFluentApi_ReturnsErrorIfTriggerHasNotStarted(t *testing.T) {
 	tr := NewManualTrigger[string]()
 	assert.Error(t, tr.Trigger(t.Context(), "input"))
