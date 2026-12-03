@@ -882,6 +882,35 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestTimerTrigger_TriggersFlowOnSchedule(t *testing.T) {
+	// Arrange
+	results := make([]string, 0)
+	handle := func(ctx context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+		results = append(results, strconv.Itoa(msg.Value()))
+		return nil
+	}
+	trigger := NewTimerTrigger(time.Duration(10)*time.Microsecond, 1)
+	flow := Flow[int]("flow1").
+		WithHandler(
+			EndHandler[int]("handler1").
+				WithHandleFunc(handle),
+		).
+		WithTrigger(trigger)
+	app := App("app").
+		WithFlow(flow)
+
+	// Act
+	a, err := app.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	require.NoError(t, wait.For(t.Context(), time.Duration(10)*time.Millisecond))
+	require.True(t, a.Stop(t.Context()))
+
+	// Assert
+	assert.Greater(t, len(results), 500)
+}
+
 func NilHandler(_ context.Context, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
 	return nil
 }

@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// TODO - Triggers in fluent API
 // TODO - Setting initial state of flow
 
 // App returns an AppBuilder instance with the provided name.
