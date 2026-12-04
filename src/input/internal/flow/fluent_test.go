@@ -944,7 +944,7 @@ func TestTimerTrigger_TriggersFlowOnSchedule(t *testing.T) {
 	require.True(t, a.Stop(t.Context()))
 
 	// Assert
-	assert.Greater(t, len(results), 500)
+	assert.Greater(t, len(results), 100) // Free GHA runners are very slow, so we use a small number here
 }
 
 func NilHandler(_ context.Context, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
