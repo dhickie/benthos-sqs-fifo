@@ -308,6 +308,7 @@ func (s *SyncValue[T]) WaitFor(ctx context.Context, f func(T) bool) (T, error) {
 
 // ------------------------------------------------------------------------------------------------------------------ //
 
+// TODO - make this more concurrent friendly - use an atomic int instead of SyncValue
 // ContextWaitGroup allows WaitGroup semantics while also providing a context to cut a wait short if the context is cancelled.
 type ContextWaitGroup struct {
 	mu *sync.Mutex

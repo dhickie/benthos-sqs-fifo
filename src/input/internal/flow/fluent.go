@@ -302,23 +302,32 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	// Build the stop flows
 	stopFlows := make([]stopFlow, 0, len(a.stopFlows))
 	for _, v := range a.stopFlows {
-		inputPipe := flowMap[v.flow.name][0].inputPipe
-		endComponent := componentMap[flowMap[v.flow.name][len(flowMap[v.flow.name])-1].handler.name]
-		flow := &flow{
-			name:         v.flow.name,
-			triggerT:     v.flow.triggerT,
-			inputPipe:    inputPipe,
-			endComponent: endComponent,
-			appWg:        appWg,
-		}
+		// Re-use the flow object from the main flow, if this is also a main flow
+		if f, ok := flows[v.flow.name]; ok {
+			stopFlow := stopFlow{
+				value: v.value,
+				flow:  f,
+			}
+			stopFlows = append(stopFlows, stopFlow)
+		} else {
+			inputPipe := flowMap[v.flow.name][0].inputPipe
+			endComponent := componentMap[flowMap[v.flow.name][len(flowMap[v.flow.name])-1].handler.name]
+			flow := &flow{
+				name:         v.flow.name,
+				triggerT:     v.flow.triggerT,
+				inputPipe:    inputPipe,
+				endComponent: endComponent,
+				appWg:        appWg,
+			}
 
-		stopFlow := stopFlow{
-			value: v.value,
-			flow:  flow,
+			stopFlow := stopFlow{
+				value: v.value,
+				flow:  flow,
+			}
+			// We don't need to maintain a collection of trigger start/stop functions for stop flows
+			// because client code shouldn't be triggering these.
+			stopFlows = append(stopFlows, stopFlow)
 		}
-		// We don't need to maintain a collection of trigger start/stop functions for stop flows
-		// because client code shouldn't be triggering these.
-		stopFlows = append(stopFlows, stopFlow)
 	}
 
 	stopping := false
@@ -1274,21 +1283,30 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 		}
 	}
 
-	// Close all the input pipes to prevent the flows being triggered any more
-	stopChans := make([]*<-chan struct{}, 0, len(a.flows)+len(a.stopFlows))
+	// Wait for the stop flows to finish their work
+	if err := a.appWg.Wait(ctx); err != nil {
+		// Context cancelled
+		return false
+	}
+
+	// TODO - remove this pipe closing gubbins- we've already waited for all work to finish before this point
+	// just kill the context and wait for everything to stop.
+	// Close all the input pipes to start gracefully shutting down all the processing loops
+	// Some flows may be both a main flow and a stop flow - build a set of all unique flows
+	flowSet := util.NewSet[*flow]()
 	for _, v := range a.flows {
+		flowSet.Add(v)
+	}
+	for _, v := range a.stopFlows {
+		flowSet.Add(v.flow)
+	}
+
+	stopChans := make([]*<-chan struct{}, 0, len(a.flows)+len(a.stopFlows))
+	for _, v := range flowSet.GetAll() {
 		close(v.inputPipe.input)
 		var c <-chan struct{} = v.endComponent.stopped
 
 		// Multiple flows might finish with the same component, only add it to the slice if it hasn't been added already
-		if !slices.Contains(stopChans, &c) {
-			stopChans = append(stopChans, &c)
-		}
-	}
-	for _, v := range a.stopFlows { // Same again but for the stop flows
-		close(v.flow.inputPipe.input)
-		var c <-chan struct{} = v.flow.endComponent.stopped
-
 		if !slices.Contains(stopChans, &c) {
 			stopChans = append(stopChans, &c)
 		}
