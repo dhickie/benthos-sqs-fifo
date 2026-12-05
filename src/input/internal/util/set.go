@@ -1,6 +1,7 @@
 package util
 
 // Set is a collection type that provides methods for adding, removing and checking the existence of items.
+// It is not threadsafe.
 type Set[T comparable] struct {
 	m map[T]bool
 }
@@ -39,4 +40,14 @@ func (s *Set[T]) Remove(item T) bool {
 func (s *Set[T]) Contains(item T) bool {
 	_, ok := s.m[item]
 	return ok
+}
+
+// GetAll returns all items in the set as a slice.
+func (s *Set[T]) GetAll() []T {
+	sl := make([]T, 0, len(s.m))
+	for k := range s.m {
+		sl = append(sl, k)
+	}
+
+	return sl
 }
