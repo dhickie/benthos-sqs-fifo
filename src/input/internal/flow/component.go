@@ -137,7 +137,7 @@ func (c *component) processLoop() {
 
 		if ok {
 			// Message(s) received - schedule the work
-			_ = wg.Add(1)
+			wg.Add(1)
 			if err = c.workerPool.do(wg, h, job, out, retryPolicy); err != nil {
 				// Context cancelled - kill the loop
 				return

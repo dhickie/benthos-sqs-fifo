@@ -332,10 +332,12 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 		cancel:           cancel,
 		stopLock:         &sync.RWMutex{},
 		stopping:         &stopping,
+		appWg:            appWg,
 	}
 
 	// Send the initial state to the input pipes of each handler
 	for k, v := range initStateMap {
+		appWg.Add(len(v))
 		coupling := handlerMap[k]
 		coupling.inputPipe.send(ctx, v...)
 	}

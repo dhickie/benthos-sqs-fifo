@@ -1,5 +1,6 @@
 {
-    "gopls": {
-        "build.buildFlags": ["-tags=unit,integration,stress,e2e"]
-    }
+  "go.testTags": "unit,stress,e2e,integration",
+  "gopls": {
+    "build.buildFlags": ["-tags=unit,stress,e2e,integration"]
+  }
 }
