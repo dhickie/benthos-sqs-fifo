@@ -51,7 +51,7 @@ func TestE2EPipeline(t *testing.T) {
 	for nMsgs < totalMsgs {
 		if batch, err := sqsHelper.ReceiveMessages(ctx, E2EOutputQueueUrl); err != nil {
 			t.Fatal(err)
-		} else {
+		} else if len(batch) > 0 {
 			for _, msg := range batch {
 				gId := msg.GetGroupId()
 				if _, ok := oMsgs[gId]; !ok {
