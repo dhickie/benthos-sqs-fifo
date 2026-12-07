@@ -3,7 +3,6 @@ package flow
 import (
 	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
-	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -29,8 +28,7 @@ type pipe struct {
 	id   string // A unique identifier for the pipe
 	name string // A name for the pipe - used in logging
 
-	ctx    context.Context    // The context for the lifetime of the pipe - cancelled when the pipe has closed
-	cancel context.CancelFunc // The function to cancel the lifetime context
+	ctx context.Context // The context for the lifetime of the pipe - cancelled when processing loops should stop
 
 	bp   *batchPolicy  // The batch policy that governs when batches are propagated to receivers
 	size *atomic.Int32 // The number of messages waiting to be received in the pipe
@@ -46,19 +44,10 @@ type pipe struct {
 	messages []*message   // Collection of pending un-batched messages
 	batches  [][]*message // Pending batches that haven't yet been received
 
-	closeInitChan         chan struct{}      // Channel that is sent to when pipe closure is being initiated
-	stopInputChan         chan struct{}      // Channel that is sent to when the input loop should stop
-	stopOutputChan        chan struct{}      // Channel that is sent to when the output loop should stop
-	inputStoppedChan      chan struct{}      // Channel that is sent to when the input loop has stopped
-	inputStoppedCtx       context.Context    // Context that is cancelled when the input loop has stopped
-	inputStoppedCtxCancel context.CancelFunc // Function for cancelling the input stopped ctx
-	outputStoppedChan     chan struct{}      // Channel that is sent to when the output loop has stopped
-	closed                bool               // Set to true when the pipe is closed
-
 	batchLock *sync.Mutex       // The lock for providing thread safe access to the batch collection
 	batchCond *util.ContextCond // Used for signalling a receiver thread that a new batch is available
 	closeLock *sync.Mutex       // Ensures that a single call to Close is processed at a time, providing safe closure
-	wg        *sync.WaitGroup   // Used to wait for the batching and serving loops to exit
+	wg        *sync.WaitGroup   // Used to signal the app that all the loops have stopped when stopping the app
 
 	logger *slog.Logger
 }
@@ -66,7 +55,7 @@ type pipe struct {
 // Creates a pipe with the provided name, using the provided batch policy and logger.
 // flowName is the name of the flow that the handler on the other end of the output is part of,
 // while nextFlows is the name of the flows that follow on from that handler.
-func newPipe(name string, bp *batchPolicy, logger *slog.Logger, flowName string, nextFlows []string) *pipe {
+func newPipe(ctx context.Context, wg *sync.WaitGroup, name string, bp *batchPolicy, logger *slog.Logger, flowName string, nextFlows []string) *pipe {
 	// Apply a default batch policy if one isn't provided
 	if bp == nil {
 		bp = newBatchPolicy(defaultBatchSize, time.Duration(defaultBatchPeriodSeconds)*time.Second)
@@ -76,68 +65,43 @@ func newPipe(name string, bp *batchPolicy, logger *slog.Logger, flowName string,
 	}
 
 	bLock := &sync.Mutex{}
-	ctx, cancel := context.WithCancel(context.Background())
-	iCtx, iCancel := context.WithCancel(context.Background())
 	c := &pipe{
-		id:                    uuid.NewString(),
-		name:                  name,
-		ctx:                   ctx,
-		cancel:                cancel,
-		bp:                    bp,
-		input:                 make(chan []any),
-		output:                make(chan *handlerJob),
-		flowName:              flowName,
-		nextFlows:             nextFlows,
-		messages:              make([]*message, 0),
-		ticker:                time.NewTicker(bp.period),
-		batches:               make([][]*message, 0),
-		batchLock:             bLock,
-		batchCond:             util.NewContextCond(bLock),
-		closeInitChan:         make(chan struct{}, 1),
-		stopInputChan:         make(chan struct{}, 1),
-		stopOutputChan:        make(chan struct{}, 1),
-		inputStoppedChan:      make(chan struct{}, 1),
-		inputStoppedCtx:       iCtx,
-		inputStoppedCtxCancel: iCancel,
-		outputStoppedChan:     make(chan struct{}, 1),
-		closed:                false,
-		closeLock:             &sync.Mutex{},
-		wg:                    &sync.WaitGroup{},
-		size:                  new(atomic.Int32),
-		logger:                logger,
+		id:        uuid.NewString(),
+		name:      name,
+		ctx:       ctx,
+		bp:        bp,
+		input:     make(chan []any),
+		output:    make(chan *handlerJob),
+		flowName:  flowName,
+		nextFlows: nextFlows,
+		messages:  make([]*message, 0),
+		ticker:    time.NewTicker(bp.period),
+		batches:   make([][]*message, 0),
+		batchLock: bLock,
+		batchCond: util.NewContextCond(bLock),
+		closeLock: &sync.Mutex{},
+		wg:        wg,
+		size:      new(atomic.Int32),
+		logger:    logger,
 	}
-	c.wg.Go(c.closeLoop)
 	c.wg.Go(c.inputLoop)
 	c.wg.Go(c.outputLoop)
 	return c
 }
 
 // Sends the provided message(s) to the pipe.
-// This will panic if the pipe is currently closing or has already closed.
 func (c *pipe) send(ctx context.Context, m ...any) error {
-	mConv := make([]any, len(m))
-	copy(mConv, m)
-
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case c.input <- mConv:
+	case c.input <- m:
 		return nil
 	}
 }
 
-// Closes the input channel for the pipe, indicating that the pipe is closing any no new messages
-// will be sent to it.
-// The output channel will close when the pipe is empty.
-// Does not block while waiting for the pipe to close.
-func (c *pipe) close() {
-	close(c.input)
-}
-
 // Receives the next batch of messages from the pipe, blocking until one is available, in the form
 // of a handlerJob.
-// Returns an error if the pipe is already closed, or is forcefully closed while waiting for
-// messages to be available.
+// Returns an error if the lifetime context is cancelled while waiting for messages to be available.
 // If the provided context is cancelled, any wait for a new batch is abandoned and an error is returned.
 func (c *pipe) receive(ctx context.Context) (*handlerJob, error) {
 	select {
@@ -147,40 +111,14 @@ func (c *pipe) receive(ctx context.Context) (*handlerJob, error) {
 	case <-ctx.Done():
 		c.logger.Debug("Context cancelled while waiting for batch", logPropPipeName, c.name)
 		return nil, ctx.Err()
-	case m, ok := <-c.output:
-		if ok {
-			return m, nil
-		}
-
-		return nil, errors.New("channel has closed")
+	case m := <-c.output:
+		return m, nil
 	}
 }
 
 // Returns the output channel for the pipe.
-// If the pipe is closed, this channel will be closed when there are no more messages remaining,
-// or if the pipe is forcefully closed.
 func (c *pipe) receiveChan() <-chan *handlerJob {
 	return c.output
-}
-
-// Loop that manages the closure of the pipe, ensuring graceful termination
-func (c *pipe) closeLoop() {
-	for {
-		select {
-		case <-c.ctx.Done(): // Force closure - kill the loop
-			c.logger.Debug("Close loop: lifetime context cancelled - killing loop", logPropPipeName, c.name)
-			return
-		case <-c.closeInitChan: // Tell the input loop to stop
-			c.logger.Debug("Close loop: closure initiated", logPropPipeName, c.name)
-			c.stopInputChan <- struct{}{}
-		case <-c.inputStoppedChan: // Tell the output loop to stop when empty
-			c.logger.Debug("Close loop: input loop stopped", logPropPipeName, c.name)
-			c.stopOutputChan <- struct{}{}
-		case <-c.outputStoppedChan:
-			c.logger.Debug("Close loop: output loop stopped - killing loop", logPropPipeName, c.name)
-			return
-		}
-	}
 }
 
 // Loop that manages the batching and propagation of incoming messages according to the pipe's batch policy.
@@ -190,40 +128,25 @@ func (c *pipe) inputLoop() {
 		case <-c.ctx.Done():
 			c.logger.Debug("Input loop: lifetime context cancelled - killing loop", logPropPipeName, c.name)
 			return
-		case <-c.stopInputChan:
-			c.logger.Debug("Input loop: stop instruction received, flushing pending messages", logPropPipeName, c.name)
-			c.propagateBatch(true)
-			c.inputStoppedChan <- struct{}{}
-			c.inputStoppedCtxCancel() // Needed to tell the batch wait cond to stop waiting for any new batches
-			return
 		case <-c.ticker.C: // Batch period has expired
 			c.logger.Debug("Input loop: batch period expired", logPropPipeName, c.name)
 			c.propagateBatch(true)
-		case m, ok := <-c.input: // Messages received on the input channel
-			if ok {
-				c.logger.Debug("Input loop: received new messages", logPropPipeName, c.name, logPropNumMsgs, len(m))
-				c.size.Add(int32(len(m)))
+		case m := <-c.input: // Messages received on the input channel
+			c.logger.Debug("Input loop: received new messages", logPropPipeName, c.name, logPropNumMsgs, len(m))
+			c.size.Add(int32(len(m)))
 
-				msgs := make([]*message, len(m))
-				for i, v := range m {
-					msgs[i] = &message{
-						id:    uuid.NewString(),
-						value: v,
-					}
+			msgs := make([]*message, len(m))
+			for i, v := range m {
+				msgs[i] = &message{
+					id:    uuid.NewString(),
+					value: v,
 				}
-				c.messages = append(c.messages, msgs...)
+			}
+			c.messages = append(c.messages, msgs...)
 
-				if len(c.messages) >= c.bp.number {
-					c.ticker.Reset(c.bp.period)
-					c.propagateBatch(false)
-				}
-			} else {
-				// The input channel has been closed - gracefully close the pipe
-				c.logger.Debug("Input loop: input channel closed - killing loop", logPropPipeName, c.name)
-				c.propagateBatch(true)
-				c.inputStoppedChan <- struct{}{}
-				c.inputStoppedCtxCancel()
-				return
+			if len(c.messages) >= c.bp.number {
+				c.ticker.Reset(c.bp.period)
+				c.propagateBatch(false)
 			}
 		}
 	}
@@ -251,36 +174,20 @@ func (c *pipe) propagateBatch(batchAll bool) {
 
 // Loop that manages serving batches to the receiving handler.
 func (c *pipe) outputLoop() {
-	closing := false
-	batchSent := false
-	stopFunc := func() {
+	stopLog := func() {
 		c.logger.Debug("Output loop: stopping", logPropPipeName, c.name)
-		c.outputStoppedChan <- struct{}{}
-		close(c.output)
 	}
-	nextFunc := func() (*handlerJob, bool, error) { // Returns true if there are no more messages to serve
+	nextFunc := func() (*handlerJob, error) {
 		c.batchLock.Lock()
 		defer c.batchLock.Unlock()
 
 		for len(c.batches) == 0 {
-			if closing {
-				if err := c.batchCond.Wait(c.ctx); err != nil { // No need to wait for a signal that the input loop has stopped
-					c.logger.Debug("Output loop: lifetime context cancelled while waiting for batch", logPropPipeName, c.name)
-					return nil, false, err
-				}
-			} else {
-				if err1, err2 := c.batchCond.Wait2(c.ctx, c.inputStoppedCtx); err1 != nil {
-					c.logger.Debug("Output loop: lifetime context cancelled while waiting for batch", logPropPipeName, c.name)
-					return nil, false, err1
-				} else if err2 != nil && c.size.Load() == 0 {
-					c.logger.Debug("Output loop: received stop, batches empty", logPropPipeName, c.name)
-					return nil, true, nil // The read loop has stopped and the pipe is empty
-				} else if err2 != nil {
-					c.logger.Debug("Output loop: received stop, batches remaining", logPropPipeName, c.name, logPropNumBatches, len(c.batches))
-					closing = true // The read loop has stopped but there are more batches to serve
-				}
+			if err := c.batchCond.Wait(c.ctx); err != nil {
+				c.logger.Debug("Output loop: lifetime context cancelled while waiting for batch", logPropPipeName, c.name)
+				return nil, err
 			}
 		}
+
 		next := c.batches[0]
 		c.batches = c.batches[1:]
 		job := &handlerJob{
@@ -291,36 +198,24 @@ func (c *pipe) outputLoop() {
 			},
 			msgs: next,
 		}
-		return job, false, nil
+		return job, nil
 	}
 
 	for {
-		nextBatch, finished, err := nextFunc()
-		if finished || err != nil {
-			stopFunc()
+		nextBatch, err := nextFunc()
+		if err != nil {
+			stopLog()
 			return
 		}
 
-		batchSent = false
-		for !batchSent {
-			select {
-			case <-c.ctx.Done(): // Pipe has been forcefully closed
-				c.logger.Debug("Output loop: lifetime context cancelled while waiting for receiver", logPropPipeName, c.name)
-				stopFunc()
-				return
-			case <-c.inputStoppedChan:
-				c.logger.Debug("Output loop: received stop, batches remaining", logPropPipeName, c.name, logPropNumBatches, len(c.batches))
-				closing = true
-			case c.output <- nextBatch:
-				c.logger.Debug("Output loop: batch received", logPropPipeName, c.name, logPropNumMsgs, len(nextBatch.msgs))
-				batchSent = true
-				c.size.Add(int32(len(nextBatch.msgs) * -1))
-				if closing && c.size.Load() == 0 {
-					c.logger.Debug("Output loop: closure complete", logPropPipeName, c.name)
-					stopFunc()
-					return
-				}
-			}
+		select {
+		case <-c.ctx.Done(): // App is stopping
+			c.logger.Debug("Output loop: lifetime context cancelled while waiting for receiver", logPropPipeName, c.name)
+			stopLog()
+			return
+		case c.output <- nextBatch:
+			c.logger.Debug("Output loop: batch received", logPropPipeName, c.name, logPropNumMsgs, len(nextBatch.msgs))
+			c.size.Add(int32(len(nextBatch.msgs) * -1))
 		}
 	}
 }

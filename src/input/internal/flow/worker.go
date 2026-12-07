@@ -24,10 +24,9 @@ type workerPool struct {
 
 // Creates a new worker pool.
 // Concurrency of the pool is controlled by the number of workers provided when creating the pool.
-func newWorkerPool(ctx context.Context, logger *slog.Logger, appWg *util.ContextWaitGroup, numWorkers int) *workerPool {
+func newWorkerPool(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, appWg *util.ContextWaitGroup, numWorkers int) *workerPool {
 	workers := make([]*worker, numWorkers)
 	input := make(chan *workItem)
-	wg := &sync.WaitGroup{}
 	for i := range numWorkers {
 		workers[i] = newWorker(ctx, wg, input)
 	}
@@ -41,7 +40,6 @@ func newWorkerPool(ctx context.Context, logger *slog.Logger, appWg *util.Context
 		stopped:  make(chan struct{}),
 		logger:   logger,
 	}
-	go wp.stoppedMonitor()
 
 	return wp
 }
@@ -145,15 +143,6 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 	case p.workChan <- wi:
 		return nil
 	}
-}
-
-// Waits until all workers in the pool have stopped, then:
-// - Closes the "stopped" channel so that other processes know all the workers have stopped
-// - Closes the work channel, as no new work will be sent to it
-func (p *workerPool) stoppedMonitor() {
-	p.wg.Wait()
-	close(p.stopped)
-	close(p.workChan)
 }
 
 // A worker that makes up part of the pool and picks up work to execute

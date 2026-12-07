@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"slices"
 	"sync"
 	"time"
 )
@@ -15,9 +14,13 @@ import (
 // App returns an AppBuilder instance with the provided name.
 // Call the methods on the AppBuilder to define its flows and components, followed by Build() to build and start the app.
 func App(name string) *AppBuilder {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &AppBuilder{
-		name:  name,
-		flows: make([]*flowBuilder, 0),
+		name:   name,
+		flows:  make([]*flowBuilder, 0),
+		ctx:    ctx,
+		cancel: cancel,
+		wg:     &sync.WaitGroup{},
 	}
 }
 
@@ -83,6 +86,10 @@ type AppBuilder struct {
 	stopFlows  []stopFlowBuilder
 	components []*ComponentBuilder
 	logger     *slog.Logger
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     *sync.WaitGroup
 }
 
 type stopFlowBuilder struct {
@@ -224,7 +231,6 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	flowMap := make(map[string][]*handlerCoupling)  // Map of flow names to coupling collections
 	inProg := util.NewSet[string]()
 	appWg := util.NewContextWaitGroup()
-	ctx, cancel := context.WithCancel(context.Background())
 
 	// Apply default values for anything we reasonably can if it hasn't been specified by the user
 	a.applyDefaults()
@@ -232,16 +238,15 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	// Validate the app has a valid structure
 	vRes := a.validate()
 	if !vRes.ok() {
-		cancel() // To avoid context leak
 		return nil, vRes.toError()
 	}
 
 	// Build all the couplings between input pipes, output pipes and handlers for all flows
 	for _, v := range a.flows {
-		v.buildCouplings(a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
+		v.buildCouplings(a.ctx, a.wg, a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
 	}
 	for _, v := range a.stopFlows {
-		v.flow.buildCouplings(a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
+		v.flow.buildCouplings(a.ctx, a.wg, a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
 	}
 
 	// Build components where multiple handlers have been grouped together, keeping track of which component each handler is in
@@ -259,7 +264,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 			groupedHandlers.Add(c)
 		}
 
-		component := newComponent(ctx, a.logger, appWg, couplings, *v.maxConcurrency)
+		component := newComponent(a.ctx, a.wg, a.logger, appWg, couplings, *v.maxConcurrency)
 		components = append(components, component)
 
 		for _, c := range v.handlers {
@@ -270,7 +275,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	// Build a single component per remaining handler
 	for _, v := range handlerMap {
 		if !groupedHandlers.Contains(v.handler.name) {
-			component := newComponent(ctx, a.logger, appWg, []*handlerCoupling{v}, 1)
+			component := newComponent(a.ctx, a.wg, a.logger, appWg, []*handlerCoupling{v}, 1)
 			components = append(components, component)
 			componentMap[v.handler.name] = component
 		}
@@ -337,8 +342,9 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 		stopFlows:        stopFlows,
 		triggerStopFuncs: triggerStopFuncs,
 		components:       components,
-		ctx:              ctx,
-		cancel:           cancel,
+		ctx:              a.ctx,
+		cancel:           a.cancel,
+		wg:               a.wg,
 		stopLock:         &sync.RWMutex{},
 		stopping:         &stopping,
 		appWg:            appWg,
@@ -348,7 +354,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	for k, v := range initStateMap {
 		appWg.Add(len(v))
 		coupling := handlerMap[k]
-		coupling.inputPipe.send(ctx, v...)
+		coupling.inputPipe.send(a.ctx, v...)
 	}
 
 	// Start all the triggers, with a 10 second timeout (for now)
@@ -475,6 +481,8 @@ func (fb *flowBuilder) validate(handlerNames *util.Set[string], inProg *util.Set
 
 // Only builds the association between input pipes, handlers and output pipes - building components is done further up the stack
 func (fb *flowBuilder) buildCouplings(
+	ctx context.Context,
+	wg *sync.WaitGroup,
 	logger *slog.Logger,
 	flowMap *map[string][]*handlerCoupling,
 	handlerMap *map[string]*handlerCoupling,
@@ -499,13 +507,13 @@ func (fb *flowBuilder) buildCouplings(
 	for _, v := range fb.handlers {
 		var errPipe *pipe
 		if v.errorFlow != nil {
-			errPipe = v.errorFlow.buildCouplings(logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe
+			errPipe = v.errorFlow.buildCouplings(ctx, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe
 		}
 		retryPolicy := newRetryPolicy(errPipe, *v.maxAttempts, *v.retryPeriod)
 
 		coupling := &handlerCoupling{
 			handler:     v.build(),
-			inputPipe:   newPipe(fmt.Sprintf("%v_input", v.name), v.batchPolicy, logger, fb.name, []string{}), // The following flow names are added later
+			inputPipe:   newPipe(ctx, wg, fmt.Sprintf("%v_input", v.name), v.batchPolicy, logger, fb.name, []string{}), // The following flow names are added later
 			retryPolicy: retryPolicy,
 		}
 		(*handlerMap)[coupling.handler.name] = coupling
@@ -517,10 +525,10 @@ func (fb *flowBuilder) buildCouplings(
 	nextFlowPipes := make([]*pipe, 0)
 	lastHandler := fb.handlers[len(fb.handlers)-1]
 	if fb.continuingFlow != nil && len(lastHandler.continuingFlows) == 0 { // Flow is completed by a different flow
-		nextFlowPipes = append(nextFlowPipes, fb.continuingFlow.buildCouplings(logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
+		nextFlowPipes = append(nextFlowPipes, fb.continuingFlow.buildCouplings(ctx, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
 	} else if fb.continuingFlow == nil && len(lastHandler.continuingFlows) > 0 { // The flow ends with a split handler
 		for _, v := range lastHandler.continuingFlows {
-			nextFlowPipes = append(nextFlowPipes, v.buildCouplings(logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
+			nextFlowPipes = append(nextFlowPipes, v.buildCouplings(ctx, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
 		}
 	} else if fb.continuingFlow != nil && len(lastHandler.continuingFlows) == 0 { // The flow ends with another flow and a split handler - shouldn't be possible
 		err := fmt.Sprintf("Flow %v cannot be completed by another flow and end with a split handler", fb.name)
@@ -1244,6 +1252,7 @@ type BuiltApp struct {
 	components       []*component
 	ctx              context.Context // Lifetime context
 	cancel           context.CancelFunc
+	wg               *sync.WaitGroup
 	stopLock         *sync.RWMutex
 	stopping         *bool
 	appWg            *util.ContextWaitGroup // Tracks whether work is still in progress
@@ -1289,42 +1298,11 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 		return false
 	}
 
-	// TODO - remove this pipe closing gubbins- we've already waited for all work to finish before this point
-	// just kill the context and wait for everything to stop.
-	// Close all the input pipes to start gracefully shutting down all the processing loops
-	// Some flows may be both a main flow and a stop flow - build a set of all unique flows
-	flowSet := util.NewSet[*flow]()
-	for _, v := range a.flows {
-		flowSet.Add(v)
-	}
-	for _, v := range a.stopFlows {
-		flowSet.Add(v.flow)
-	}
+	// Cancel the lifetime context
+	a.cancel()
 
-	stopChans := make([]*<-chan struct{}, 0, len(a.flows)+len(a.stopFlows))
-	for _, v := range flowSet.GetAll() {
-		close(v.inputPipe.input)
-		var c <-chan struct{} = v.endComponent.stopped
-
-		// Multiple flows might finish with the same component, only add it to the slice if it hasn't been added already
-		if !slices.Contains(stopChans, &c) {
-			stopChans = append(stopChans, &c)
-		}
-	}
-
-	// Wait for either all the flows to stop, or for the provided context to be cancelled
-	var x struct{}
-	var ok bool
-	for len(stopChans) > 0 {
-		if i, err := arraySelect(ctx, stopChans, &x, &ok); err != nil {
-			// Context has been cancelled, tell the app to force shutdown
-			a.cancel()
-			return false
-		} else {
-			// Remove the stopped channel
-			stopChans = append(stopChans[:i], stopChans[i+1:]...)
-		}
-	}
+	// Wait for all the routines to stop
+	a.wg.Wait()
 
 	// Return true if the app stopped gracefully
 	return true
