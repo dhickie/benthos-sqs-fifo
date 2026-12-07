@@ -308,34 +308,27 @@ func (s *SyncValue[T]) WaitFor(ctx context.Context, f func(T) bool) (T, error) {
 
 // ------------------------------------------------------------------------------------------------------------------ //
 
+// TODO - make this more concurrent friendly - use an atomic int instead of SyncValue
 // ContextWaitGroup allows WaitGroup semantics while also providing a context to cut a wait short if the context is cancelled.
 type ContextWaitGroup struct {
-	mu      *sync.Mutex
-	v       *SyncValue[int]
-	waiting bool
+	mu *sync.Mutex
+	v  *SyncValue[int]
 }
 
 // NewContextWaitGroup returns a pointer to a new ContextWaitGroup instance.
 func NewContextWaitGroup() *ContextWaitGroup {
 	return &ContextWaitGroup{
-		mu:      &sync.Mutex{},
-		v:       NewSyncValue[int](0),
-		waiting: false,
+		mu: &sync.Mutex{},
+		v:  NewSyncValue(0),
 	}
 }
 
 // Add adds the provided delta to the wait group's value
-// Returns an error if the wait group is already being waited on via a call to Wait()
-func (c *ContextWaitGroup) Add(delta int) error {
+func (c *ContextWaitGroup) Add(delta int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.waiting {
-		return errors.New("cannot add to a wait group that's being waited on")
-	}
-
 	c.v.Set(c.v.Get() + delta)
-	return nil
 }
 
 // Done reduces the wait group's value by one.
@@ -355,10 +348,6 @@ func (c *ContextWaitGroup) Done() error {
 // Wait waits until either the wait group's value hits 0, or the provided context is cancelled.
 // Returns the error from the context if the context is cancelled.
 func (c *ContextWaitGroup) Wait(ctx context.Context) error {
-	c.mu.Lock()
-	c.waiting = true
-	c.mu.Unlock()
-
 	if _, err := c.v.WaitForValue(ctx, 0); err != nil {
 		return err
 	}

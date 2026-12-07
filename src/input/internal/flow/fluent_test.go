@@ -873,6 +873,36 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 	assert.True(t, result)
 }
 
+func TestBuiltApp_RunsStopFlow_WhenStoppingApp(t *testing.T) {
+	// Arrange
+	results := make([]string, 0)
+	tr := NewManualTrigger[int]()
+	flow := Flow[int]("stopFlow").
+		WithHandler(
+			EndHandler[int]("handler1").
+				WithHandleFunc(func(ctx context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+					results = append(results, strconv.Itoa(msg.Value()))
+					return nil
+				}),
+		).
+		WithTrigger(tr)
+	app, err := App("app").
+		WithFlow(flow).
+		WithStopFlow(456, flow).
+		Build()
+	require.NoError(t, err)
+
+	// Act
+	tr.Trigger(t.Context(), 123)
+	stopResult := app.Stop(t.Context())
+
+	// Assert
+	assert.True(t, stopResult) // Stopped gracefully
+	assert.Len(t, results, 2)
+	assert.Equal(t, "123", results[0])
+	assert.Equal(t, "456", results[1])
+}
+
 func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 	// Arrange
 	started := make(chan struct{}, 1)

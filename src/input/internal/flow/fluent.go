@@ -80,8 +80,14 @@ type NilType struct{}
 type AppBuilder struct {
 	name       string
 	flows      []*flowBuilder
+	stopFlows  []stopFlowBuilder
 	components []*ComponentBuilder
 	logger     *slog.Logger
+}
+
+type stopFlowBuilder struct {
+	value any
+	flow  *flowBuilder
 }
 
 // WithFlow adds the flow with the provided flow definition to the app.
@@ -90,6 +96,19 @@ type AppBuilder struct {
 // Returns the AppBuilder for chaining further calls.
 func (a *AppBuilder) WithFlow[Tinit any](flow *FlowBuilder[Tinit, NilType]) *AppBuilder {
 	a.flows = append(a.flows, (*flowBuilder)(flow))
+	return a
+}
+
+// WithStopFlow adds a flow which is triggered using the provided value when the app is stopped.
+// This is useful for triggering cleanup operations upon stopping.
+// Stop flows are triggered after all normal flows have finished.
+// The app won't stop until all stop flows have finished executing.
+func (a *AppBuilder) WithStopFlow[Tinit any](value Tinit, flow *FlowBuilder[Tinit, NilType]) *AppBuilder {
+	stopFlow := stopFlowBuilder{
+		value: value,
+		flow:  (*flowBuilder)(flow),
+	}
+	a.stopFlows = append(a.stopFlows, stopFlow)
 	return a
 }
 
@@ -204,6 +223,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	initStateMap := make(map[string][]any)          // Map of handler namers to their initial states
 	flowMap := make(map[string][]*handlerCoupling)  // Map of flow names to coupling collections
 	inProg := util.NewSet[string]()
+	appWg := util.NewContextWaitGroup()
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// Apply default values for anything we reasonably can if it hasn't been specified by the user
@@ -219,6 +239,9 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	// Build all the couplings between input pipes, output pipes and handlers for all flows
 	for _, v := range a.flows {
 		v.buildCouplings(a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
+	}
+	for _, v := range a.stopFlows {
+		v.flow.buildCouplings(a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
 	}
 
 	// Build components where multiple handlers have been grouped together, keeping track of which component each handler is in
@@ -236,7 +259,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 			groupedHandlers.Add(c)
 		}
 
-		component := newComponent(ctx, a.logger, couplings, *v.maxConcurrency)
+		component := newComponent(ctx, a.logger, appWg, couplings, *v.maxConcurrency)
 		components = append(components, component)
 
 		for _, c := range v.handlers {
@@ -247,7 +270,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	// Build a single component per remaining handler
 	for _, v := range handlerMap {
 		if !groupedHandlers.Contains(v.handler.name) {
-			component := newComponent(ctx, a.logger, []*handlerCoupling{v}, 1)
+			component := newComponent(ctx, a.logger, appWg, []*handlerCoupling{v}, 1)
 			components = append(components, component)
 			componentMap[v.handler.name] = component
 		}
@@ -256,7 +279,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	// Build the flow objects
 	flows := make(map[string]*flow)
 	triggerStartMap := make(map[*flow]func(context.Context, *builtFlow, *slog.Logger) error)
-	triggerStopFuncs := make([]func(context.Context), 0, len(a.flows))
+	triggerStopFuncs := make([]func(context.Context) error, 0, len(a.flows))
 	for _, v := range a.flows {
 		inputPipe := flowMap[v.name][0].inputPipe
 		endComponent := componentMap[flowMap[v.name][len(flowMap[v.name])-1].handler.name]
@@ -265,6 +288,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 			triggerT:     v.triggerT,
 			inputPipe:    inputPipe,
 			endComponent: endComponent,
+			appWg:        appWg,
 		}
 
 		if v.triggerStartFunc != nil && v.triggerStopFunc != nil {
@@ -275,20 +299,54 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 		flows[v.name] = flow
 	}
 
+	// Build the stop flows
+	stopFlows := make([]stopFlow, 0, len(a.stopFlows))
+	for _, v := range a.stopFlows {
+		// Re-use the flow object from the main flow, if this is also a main flow
+		if f, ok := flows[v.flow.name]; ok {
+			stopFlow := stopFlow{
+				value: v.value,
+				flow:  f,
+			}
+			stopFlows = append(stopFlows, stopFlow)
+		} else {
+			inputPipe := flowMap[v.flow.name][0].inputPipe
+			endComponent := componentMap[flowMap[v.flow.name][len(flowMap[v.flow.name])-1].handler.name]
+			flow := &flow{
+				name:         v.flow.name,
+				triggerT:     v.flow.triggerT,
+				inputPipe:    inputPipe,
+				endComponent: endComponent,
+				appWg:        appWg,
+			}
+
+			stopFlow := stopFlow{
+				value: v.value,
+				flow:  flow,
+			}
+			// We don't need to maintain a collection of trigger start/stop functions for stop flows
+			// because client code shouldn't be triggering these.
+			stopFlows = append(stopFlows, stopFlow)
+		}
+	}
+
 	stopping := false
 	builtApp := &BuiltApp{
 		name:             a.name,
 		flows:            flows,
+		stopFlows:        stopFlows,
 		triggerStopFuncs: triggerStopFuncs,
 		components:       components,
 		ctx:              ctx,
 		cancel:           cancel,
 		stopLock:         &sync.RWMutex{},
 		stopping:         &stopping,
+		appWg:            appWg,
 	}
 
 	// Send the initial state to the input pipes of each handler
 	for k, v := range initStateMap {
+		appWg.Add(len(v))
 		coupling := handlerMap[k]
 		coupling.inputPipe.send(ctx, v...)
 	}
@@ -317,7 +375,7 @@ type flowBuilder struct {
 	handlers         []*completedHandlerBuilder
 	continuingFlow   *flowBuilder
 	triggerStartFunc func(context.Context, *builtFlow, *slog.Logger) error
-	triggerStopFunc  func(context.Context)
+	triggerStopFunc  func(context.Context) error
 }
 
 // FlowBuilder exposes methods for building a flow out of handlers, or using the flow to trigger
@@ -1181,12 +1239,14 @@ func (c *ComponentBuilder) validate(handlerNames *util.Set[string], usedHandlers
 type BuiltApp struct {
 	name             string
 	flows            map[string]*flow
-	triggerStopFuncs []func(context.Context)
+	stopFlows        []stopFlow
+	triggerStopFuncs []func(context.Context) error
 	components       []*component
 	ctx              context.Context // Lifetime context
 	cancel           context.CancelFunc
 	stopLock         *sync.RWMutex
 	stopping         *bool
+	appWg            *util.ContextWaitGroup // Tracks whether work is still in progress
 }
 
 // Stop stops the app and shuts down all processing loops. Once called, any attempts to trigger
@@ -1203,12 +1263,46 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 
 	// Stop all the triggers
 	for _, v := range a.triggerStopFuncs {
-		v(ctx)
+		if err := v(ctx); err != nil {
+			// Context cancelled
+			return false
+		}
 	}
 
-	// Close all the input pipes to prevent the flows being triggered any more
-	stopChans := make([]*<-chan struct{}, 0, len(a.flows))
+	// Wait for all the existing work to finish
+	if err := a.appWg.Wait(ctx); err != nil {
+		// Context cancelled
+		return false
+	}
+
+	// Trigger the stop flows
+	for _, v := range a.stopFlows {
+		if err := v.flow.trigger(ctx, v.value); err != nil {
+			// Context cancelled
+			return false
+		}
+	}
+
+	// Wait for the stop flows to finish their work
+	if err := a.appWg.Wait(ctx); err != nil {
+		// Context cancelled
+		return false
+	}
+
+	// TODO - remove this pipe closing gubbins- we've already waited for all work to finish before this point
+	// just kill the context and wait for everything to stop.
+	// Close all the input pipes to start gracefully shutting down all the processing loops
+	// Some flows may be both a main flow and a stop flow - build a set of all unique flows
+	flowSet := util.NewSet[*flow]()
 	for _, v := range a.flows {
+		flowSet.Add(v)
+	}
+	for _, v := range a.stopFlows {
+		flowSet.Add(v.flow)
+	}
+
+	stopChans := make([]*<-chan struct{}, 0, len(a.flows)+len(a.stopFlows))
+	for _, v := range flowSet.GetAll() {
 		close(v.inputPipe.input)
 		var c <-chan struct{} = v.endComponent.stopped
 
@@ -1241,10 +1335,21 @@ type flow struct {
 	name         string
 	inputPipe    *pipe
 	endComponent *component // The component that ends the flow
+	appWg        *util.ContextWaitGroup
+}
+
+type stopFlow struct {
+	value any
+	flow  *flow
 }
 
 func (f *flow) trigger(ctx context.Context, data ...any) error {
-	return f.inputPipe.send(ctx, data...)
+	if err := f.inputPipe.send(ctx, data...); err == nil {
+		f.appWg.Add(len(data))
+		return nil
+	} else {
+		return err
+	}
 }
 
 // Non-generic version for internal use

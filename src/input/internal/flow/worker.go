@@ -15,7 +15,8 @@ type workerPool struct {
 	workChan chan *workItem
 
 	ctx     context.Context
-	wg      *sync.WaitGroup
+	wg      *sync.WaitGroup        // Tracks work currently in progress by this worker pool
+	appWg   *util.ContextWaitGroup // Tracks number of messages in progress across whole app
 	stopped chan struct{}
 
 	logger *slog.Logger
@@ -23,7 +24,7 @@ type workerPool struct {
 
 // Creates a new worker pool.
 // Concurrency of the pool is controlled by the number of workers provided when creating the pool.
-func newWorkerPool(ctx context.Context, logger *slog.Logger, numWorkers int) *workerPool {
+func newWorkerPool(ctx context.Context, logger *slog.Logger, appWg *util.ContextWaitGroup, numWorkers int) *workerPool {
 	workers := make([]*worker, numWorkers)
 	input := make(chan *workItem)
 	wg := &sync.WaitGroup{}
@@ -36,6 +37,7 @@ func newWorkerPool(ctx context.Context, logger *slog.Logger, numWorkers int) *wo
 		workChan: input,
 		ctx:      ctx,
 		wg:       wg,
+		appWg:    appWg,
 		stopped:  make(chan struct{}),
 		logger:   logger,
 	}
@@ -50,6 +52,8 @@ func newWorkerPool(ctx context.Context, logger *slog.Logger, numWorkers int) *wo
 // The worker won't pick up new work until the work is completed successfully or abandoned.
 func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, o map[string]*pipe, retryPolicy *retryPolicy) error {
 	f := func() error {
+		defer p.appWg.Add(len(job.msgs) * -1) // Reduce the counter of in-progress messages across the whole app
+
 		numAttempts := 0
 
 		// Try until we succeed or hit the maximum number of attempts
@@ -64,6 +68,7 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 			for _, v := range r {
 				if v.err == nil {
 					// Send the results to the correct pipes for that flow (in the case of split handlers)
+					p.appWg.Add(len(v.results))
 					for _, w := range v.results {
 						if pipe, ok := o[w.flowName]; !ok {
 							p.logger.Error(
@@ -115,6 +120,7 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 					if err := retryPolicy.errPipe.send(p.ctx, errorMsgValues...); err != nil {
 						return err
 					}
+					p.appWg.Add(len(job.msgs))
 				} else {
 					msgIds := ""
 					for _, v := range job.msgs {
@@ -141,7 +147,7 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 	}
 }
 
-// Waits until all workers in the pool has stopped, then:
+// Waits until all workers in the pool have stopped, then:
 // - Closes the "stopped" channel so that other processes know all the workers have stopped
 // - Closes the work channel, as no new work will be sent to it
 func (p *workerPool) stoppedMonitor() {

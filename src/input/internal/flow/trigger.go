@@ -13,8 +13,9 @@ type Trigger[T any] interface {
 	// Start should start the trigger goroutine and return, abandoning if the context is cancelled during startup.
 	// Use the provided BuildFlow object for triggering the flow in question.
 	Start(context.Context, *BuiltFlow[T], *slog.Logger) error
-	// Stop should attempt to stop the trigger gracefully, and force stop the trigger if the context is cancelled
-	Stop(context.Context)
+	// Stop should attempt to stop the trigger gracefully, and force stop the trigger if the context is cancelled.
+	// Stop should return an error if the context is cancelled while waiting for the trigger to stop.
+	Stop(context.Context) error
 }
 
 // TimerTrigger is a built in trigger which triggers a flow with the same value at a regular interval.
@@ -50,9 +51,10 @@ func (t *TimerTrigger[T]) Start(_ context.Context, flow *BuiltFlow[T], logger *s
 }
 
 // Stop stops the timer trigger and waits for the trigger loop to finish.
-func (t *TimerTrigger[T]) Stop(_ context.Context) {
+func (t *TimerTrigger[T]) Stop(_ context.Context) error {
 	t.cancel()
 	t.wg.Wait()
+	return nil
 }
 
 func (t *TimerTrigger[T]) loop() {
@@ -108,11 +110,12 @@ func (t *ManualTrigger[T]) Start(_ context.Context, flow *BuiltFlow[T], logger *
 }
 
 // Stop stops the manual trigger, preventing any further triggers from occuring.
-func (t *ManualTrigger[T]) Stop(_ context.Context) {
+func (t *ManualTrigger[T]) Stop(_ context.Context) error {
 	t.startLock.Lock()
 	defer t.startLock.Unlock()
 
 	t.started = false
+	return nil
 }
 
 // Trigger sends the provided data to the underlying flow.

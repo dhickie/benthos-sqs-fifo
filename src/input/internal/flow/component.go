@@ -18,7 +18,7 @@ type component struct {
 	rChanMap  map[*<-chan *handlerJob]*handler // Map of receive channels to their corresponding handlers
 
 	ctx     context.Context // Lifetime context
-	wg      sync.WaitGroup  // Indicate how many jobs are currently being executed by members of the worker pool
+	wg      sync.WaitGroup  // Indicates how many jobs are currently being executed by members of the worker pool
 	stopped chan struct{}   // Closed when the component has stopped
 
 	workerPool *workerPool
@@ -66,7 +66,7 @@ type handlerJob struct {
 	msgs    []*message
 }
 
-func newComponent(ctx context.Context, logger *slog.Logger, couplings []*handlerCoupling, maxConcurrency int) *component {
+func newComponent(ctx context.Context, logger *slog.Logger, appWg *util.ContextWaitGroup, couplings []*handlerCoupling, maxConcurrency int) *component {
 	inputs := make([]*pipe, 0, len(couplings))
 	inputMap := make(map[string]*handler, len(couplings))
 	outputMap := make(map[string]map[string]*pipe, len(couplings))
@@ -75,7 +75,7 @@ func newComponent(ctx context.Context, logger *slog.Logger, couplings []*handler
 	rChanMap := make(map[*<-chan *handlerJob]*handler, len(couplings))
 	workWgMap := make(map[*handler]*util.ContextWaitGroup, maxConcurrency)
 
-	pool := newWorkerPool(ctx, logger, maxConcurrency)
+	pool := newWorkerPool(ctx, logger, appWg, maxConcurrency)
 
 	for i, c := range couplings {
 		inputs = append(inputs, c.inputPipe)
@@ -137,7 +137,7 @@ func (c *component) processLoop() {
 
 		if ok {
 			// Message(s) received - schedule the work
-			_ = wg.Add(1)
+			wg.Add(1)
 			if err = c.workerPool.do(wg, h, job, out, retryPolicy); err != nil {
 				// Context cancelled - kill the loop
 				return
