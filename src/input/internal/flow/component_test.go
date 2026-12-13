@@ -4,7 +4,6 @@ package flow
 
 import (
 	"context"
-	"dhickie/benthos-sqs-fifo/src/input/internal/test/wait"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
 	"errors"
 	"log/slog"
@@ -97,25 +96,15 @@ func TestComponents_CanContainMultipleHandlers(t *testing.T) {
 func TestComponents_CanHaveNoOutput(t *testing.T) {
 	// Arrange
 	in := 1
-	mu := &sync.Mutex{}
-	cond := sync.NewCond(mu)
-	c, inP := createZeroOutputComponent(t.Context(), func(ctx context.Context, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
-		mu.Lock()
-		defer mu.Unlock()
-
-		cond.Signal()
+	doneChan := make(chan struct{}, 1)
+	_, inP := createZeroOutputComponent(t.Context(), func(ctx context.Context, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
+		doneChan <- struct{}{}
 		return nil
 	})
 
-	// Act
-	mu.Lock()
-	defer mu.Unlock()
+	// Act & Assert
 	inP.send(t.Context(), in)
-	cond.Wait()
-	inP.close()
-
-	// Assert
-	<-c.stopped
+	<-doneChan
 }
 
 func TestComponent_CanHaveOptionalOutputs(t *testing.T) {
@@ -132,7 +121,6 @@ func TestComponent_CanHaveOptionalOutputs(t *testing.T) {
 
 		return results
 	})
-	defer inP.close()
 
 	// Act
 	inP.send(t.Context(), in...)
@@ -162,7 +150,6 @@ func TestComponent_CanHaveMultipleOutputs(t *testing.T) {
 		return out
 	}
 	_, inP, outP1, outP2 := createMultiOutputComponent(t.Context(), f)
-	defer inP.close()
 
 	// Act
 	inP.send(t.Context(), in...)
@@ -178,23 +165,6 @@ func TestComponent_CanHaveMultipleOutputs(t *testing.T) {
 	assert.Equal(t, expectedOut2, out2.msgs[0].value)
 }
 
-func TestComponent_Stops_AndClosesOutputPipe_WhenInputPipeHasClosed(t *testing.T) {
-	// Arrange
-	c, inP, outP := createComponent(t.Context(), itoaBatch)
-
-	// Act
-	inP.close()
-
-	// Assert
-	_, ok := <-c.stopped
-	assert.False(t, ok)
-	err := wait.Until(t.Context(), func(_ context.Context) (bool, error) {
-		_, ok := <-outP.receiveChan()
-		return !ok, nil
-	}, time.Second)
-	assert.NoError(t, err)
-}
-
 func TestComponent_Stops_WhenContextIsCancelled(t *testing.T) {
 	// Arrange
 	ctx, cancel := context.WithCancel(t.Context())
@@ -205,57 +175,7 @@ func TestComponent_Stops_WhenContextIsCancelled(t *testing.T) {
 	cancel()
 
 	// Assert
-	_, ok := <-c.stopped
-	assert.False(t, ok)
-}
-
-func TestComponent_WaitsToStop_UntilAllInputPipesAreClosed(t *testing.T) {
-	// Arrange
-	input := []any{"123", "456"}
-	expectedOutput := []string{"321", "654"}
-	c, inP, outP := createMultiHandlerComponent(t.Context(), itoaBatch, reverseBatch)
-
-	// Act
-	inP[0].close()
-	_ = inP[1].send(t.Context(), input...)
-	result, _ := outP[1].receive(t.Context())
-	inP[1].close()
-
-	// Assert
-	for i, v := range result.msgs {
-		vStr, ok := v.value.(string)
-		if !ok {
-			t.Fatal("Result type was not a string")
-		}
-
-		assert.Equal(t, expectedOutput[i], vStr)
-	}
-	_, ok := <-c.stopped
-	assert.False(t, ok)
-}
-
-func TestComponent_WaitsForWorkToFinish_BeforeStopping(t *testing.T) {
-	// Arrange
-	started := util.NewSyncValue(false)
-	cont := util.NewSyncValue(false)
-	workFunc := bigWorkFactory(started, cont)
-	c, inP, _ := createComponent(t.Context(), workFunc)
-	input := []any{123}
-
-	// Act
-	_ = inP.send(t.Context(), input...)
-	started.WaitForValue(t.Context(), true)
-	inP.close()
-	err := wait.Until(t.Context(), func(_ context.Context) (bool, error) {
-		<-c.stopped
-		return true, nil
-	}, time.Duration(10)*time.Millisecond)
-	cont.Set(true)
-	_, ok := <-c.stopped
-
-	// Assert
-	assert.Error(t, err)
-	assert.False(t, ok)
+	c.wg.Wait()
 }
 
 func TestComponent_SendsToErrorPipe_AfterFailure(t *testing.T) {
@@ -265,7 +185,6 @@ func TestComponent_SendsToErrorPipe_AfterFailure(t *testing.T) {
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
 	_, inP, _, errorP := createErrorComponent(t.Context(), f, 1, 1)
-	defer inP.close()
 
 	// Act
 	_ = inP.send(t.Context(), input...)
@@ -287,7 +206,6 @@ func TestComponent_RetriesHandler_UpToMaxAttempts(t *testing.T) {
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
 	_, inP, _, errorP := createErrorComponent(t.Context(), f, maxAttempts, 1)
-	defer inP.close()
 
 	// Act
 	_ = inP.send(t.Context(), input...)
@@ -310,8 +228,7 @@ func TestComponent_IgnoresErrors_IfNoErrorPipeIsDefined(t *testing.T) {
 
 	// Act
 	_ = inP.send(t.Context(), input...)
-	inP.close()
-	<-c.stopped
+	c.workerPool.appWg.Wait(t.Context())
 
 	// Assert
 	assert.Equal(t, maxAttempts, attempts)
@@ -389,36 +306,38 @@ func bigWorkFactory(started *util.SyncValue[bool], cont *util.SyncValue[bool]) b
 
 func createComponent(ctx context.Context, handleFunc batchHandleFunc[int, string]) (*component, *pipe, *pipe) {
 	bp := newBatchPolicy(5, time.Second)
-	inP := newPipe("input", bp, l, "", []string{""})
-	outP := newPipe("output", bp, l, "", []string{""})
+	wg := &sync.WaitGroup{}
+	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
+	outP := newPipe(ctx, wg, "output", bp, l, "", []string{""})
 	handler := newBatchHandler("", handleFunc)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"": outP}, nil)
 	appWg := util.NewContextWaitGroup()
 
-	return newComponent(ctx, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP
+	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP
 }
 
 func createComponentChain(ctx context.Context, f1 batchHandleFunc[int, string], f2 batchHandleFunc[string, string]) ([]*component, *pipe, *pipe) {
-	p1 := newPipe("input", bp, l, "", []string{""})
-	p2 := newPipe("intermediate", bp, l, "", []string{""})
-	p3 := newPipe("output", bp, l, "", []string{""})
+	wg := &sync.WaitGroup{}
+	p1 := newPipe(ctx, wg, "input", bp, l, "", []string{""})
+	p2 := newPipe(ctx, wg, "intermediate", bp, l, "", []string{""})
+	p3 := newPipe(ctx, wg, "output", bp, l, "", []string{""})
 	handler1 := newBatchHandler("", f1)
 	handler2 := newBatchHandler("", f2)
 	couplings1 := []*handlerCoupling{newHandlerCoupling(handler1, p1, map[string]*pipe{"": p2}, nil)}
 	couplings2 := []*handlerCoupling{newHandlerCoupling(handler2, p2, map[string]*pipe{"": p3}, nil)}
-	appWg1 := util.NewContextWaitGroup()
-	appWg2 := util.NewContextWaitGroup()
-	c1 := newComponent(ctx, l, appWg1, couplings1, 1)
-	c2 := newComponent(ctx, l, appWg2, couplings2, 1)
+	appWg := util.NewContextWaitGroup()
+	c1 := newComponent(ctx, wg, l, appWg, couplings1, 1)
+	c2 := newComponent(ctx, wg, l, appWg, couplings2, 1)
 
 	return []*component{c1, c2}, p1, p3
 }
 
 func createMultiHandlerComponent(ctx context.Context, f1 batchHandleFunc[int, string], f2 batchHandleFunc[string, string]) (*component, []*pipe, []*pipe) {
-	inP1 := newPipe("input1", bp, l, "", []string{""})
-	inP2 := newPipe("input2", bp, l, "", []string{""})
-	outP1 := newPipe("output1", bp, l, "", []string{""})
-	outP2 := newPipe("output2", bp, l, "", []string{""})
+	wg := &sync.WaitGroup{}
+	inP1 := newPipe(ctx, wg, "input1", bp, l, "", []string{""})
+	inP2 := newPipe(ctx, wg, "input2", bp, l, "", []string{""})
+	outP1 := newPipe(ctx, wg, "output1", bp, l, "", []string{""})
+	outP2 := newPipe(ctx, wg, "output2", bp, l, "", []string{""})
 	handler1 := newBatchHandler("", f1)
 	handler2 := newBatchHandler("", f2)
 	couplings := []*handlerCoupling{
@@ -426,49 +345,53 @@ func createMultiHandlerComponent(ctx context.Context, f1 batchHandleFunc[int, st
 		newHandlerCoupling(handler2, inP2, map[string]*pipe{"": outP2}, nil),
 	}
 	appWg := util.NewContextWaitGroup()
-	c := newComponent(ctx, l, appWg, couplings, 1)
+	c := newComponent(ctx, wg, l, appWg, couplings, 1)
 	return c, []*pipe{inP1, inP2}, []*pipe{outP1, outP2}
 }
 
 func createErrorComponent(ctx context.Context, f batchHandleFunc[int, string], maxAttempts int, batchSize int) (*component, *pipe, *pipe, *pipe) {
+	wg := &sync.WaitGroup{}
 	bp := newBatchPolicy(batchSize, time.Minute)
-	inP := newPipe("input", bp, l, "", []string{""})
-	outP := newPipe("output", bp, l, "", []string{""})
-	errorP := newPipe("error", bp, l, "", []string{""})
+	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
+	outP := newPipe(ctx, wg, "output", bp, l, "", []string{""})
+	errorP := newPipe(ctx, wg, "error", bp, l, "", []string{""})
 	retryPolicy := newRetryPolicy(errorP, maxAttempts, time.Microsecond)
 	handler := newBatchHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"": outP}, retryPolicy)
 	appWg := util.NewContextWaitGroup()
-	return newComponent(ctx, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP, errorP
+	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP, errorP
 }
 
 func createErrorComponentWithNoErrorPipe(ctx context.Context, f batchHandleFunc[int, string], maxAttempts int) (*component, *pipe) {
-	inP := newPipe("input", bp, l, "", []string{""})
-	outP := newPipe("output", bp, l, "", []string{""})
+	wg := &sync.WaitGroup{}
+	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
+	outP := newPipe(ctx, wg, "output", bp, l, "", []string{""})
 	retryPolicy := newRetryPolicy(nil, maxAttempts, time.Microsecond)
 	handler := newBatchHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"": outP}, retryPolicy)
 	appWg := util.NewContextWaitGroup()
-	return newComponent(ctx, l, appWg, []*handlerCoupling{coupling}, 1), inP
+	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP
 }
 
 func createZeroOutputComponent(ctx context.Context, f endHandleFunc[int]) (*component, *pipe) {
+	wg := &sync.WaitGroup{}
 	bp := newBatchPolicy(5, time.Second)
-	inP := newPipe("input", bp, l, "", []string{""})
+	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
 	handler := newEndHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, nil, nil)
 	appWg := util.NewContextWaitGroup()
 
-	return newComponent(ctx, l, appWg, []*handlerCoupling{coupling}, 1), inP
+	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP
 }
 
 func createMultiOutputComponent(ctx context.Context, f batchSplitHandleFunc[int]) (*component, *pipe, *pipe, *pipe) {
-	inP := newPipe("input", bp, l, "", []string{""})
-	outP1 := newPipe("output1", bp, l, "", []string{""})
-	outP2 := newPipe("output2", bp, l, "", []string{""})
+	wg := &sync.WaitGroup{}
+	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
+	outP1 := newPipe(ctx, wg, "output1", bp, l, "", []string{""})
+	outP2 := newPipe(ctx, wg, "output2", bp, l, "", []string{""})
 	handler := newBatchSplitHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"first": outP1, "second": outP2}, nil)
 	appWg := util.NewContextWaitGroup()
 
-	return newComponent(ctx, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP1, outP2
+	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP1, outP2
 }

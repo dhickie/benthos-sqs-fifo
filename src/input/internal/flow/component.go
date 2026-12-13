@@ -21,7 +21,6 @@ type component struct {
 	wg  *sync.WaitGroup // App waitgroup that tracks how many goroutines are running
 
 	workerPool *workerPool
-	workWgMap  map[*handler]*util.ContextWaitGroup // For keeping track of work currently being carried out by the worker pool
 
 	logger *slog.Logger
 }
@@ -72,7 +71,6 @@ func newComponent(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, 
 	retryMap := make(map[string]*retryPolicy)
 	rChan := make([]*<-chan *handlerJob, len(couplings))
 	rChanMap := make(map[*<-chan *handlerJob]*handler, len(couplings))
-	workWgMap := make(map[*handler]*util.ContextWaitGroup, maxConcurrency)
 
 	pool := newWorkerPool(ctx, wg, logger, appWg, maxConcurrency)
 
@@ -83,7 +81,6 @@ func newComponent(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, 
 		ch := c.inputPipe.receiveChan()
 		rChan[i] = &ch
 		rChanMap[&ch] = c.handler
-		workWgMap[c.handler] = util.NewContextWaitGroup()
 		retryMap[c.handler.id] = c.retryPolicy
 	}
 
@@ -96,7 +93,6 @@ func newComponent(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, 
 		ctx:        ctx,
 		wg:         wg,
 		workerPool: pool,
-		workWgMap:  workWgMap,
 		retryMap:   retryMap,
 		logger:     logger,
 	}
@@ -114,7 +110,6 @@ func (c *component) processLoop() {
 	var h *handler
 	var out map[string]*pipe
 	var retryPolicy *retryPolicy
-	var wg *util.ContextWaitGroup
 
 	for {
 		if i, err = arraySelect(c.ctx, c.rChan, &job, &ok); err != nil {
@@ -123,11 +118,10 @@ func (c *component) processLoop() {
 
 		h = c.rChanMap[c.rChan[i]]
 		out = c.outputMap[h.id]
-		wg = c.workWgMap[h]
 		retryPolicy = c.retryMap[h.id]
 
 		// Message(s) received - schedule the work
-		if err = c.workerPool.do(wg, h, job, out, retryPolicy); err != nil {
+		if err = c.workerPool.do(h, job, out, retryPolicy); err != nil {
 			// Context cancelled - kill the loop
 			return
 		}

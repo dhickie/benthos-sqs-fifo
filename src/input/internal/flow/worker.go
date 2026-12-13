@@ -48,7 +48,7 @@ func newWorkerPool(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger,
 // This call blocks until the job has been picked up by a worker in the pool.
 // When the work is executed, it also applies the retry policy.
 // The worker won't pick up new work until the work is completed successfully or abandoned.
-func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, o map[string]*pipe, retryPolicy *retryPolicy) error {
+func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPolicy *retryPolicy) error {
 	f := func() error {
 		defer p.appWg.Add(len(job.msgs) * -1) // Reduce the counter of in-progress messages across the whole app
 
@@ -135,7 +135,7 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 			return nil
 		}
 	}
-	wi := newWorkItem(f, wg)
+	wi := newWorkItem(f)
 
 	select {
 	case <-p.ctx.Done():
@@ -184,23 +184,20 @@ func (w *worker) run() {
 				// The work function only returns an error if the context is cancelled
 				return
 			}
-			i.wg.Done()
 		}
 	}
 }
 
 // Represents a unit of work to be executed.
 type workItem struct {
-	f  func() error           // The function to execute to do the work
-	wg *util.ContextWaitGroup // Signals when the work is complete
+	f func() error // The function to execute to do the work
 }
 
 // Creates a new work item using the provided work function.
 // The provided ContextWaitGroup is referenced by components to wait for in-progress work to
 // finish before stopping the component during shutdown.
-func newWorkItem(f func() error, wg *util.ContextWaitGroup) *workItem {
+func newWorkItem(f func() error) *workItem {
 	return &workItem{
-		f:  f,
-		wg: wg,
+		f: f,
 	}
 }
