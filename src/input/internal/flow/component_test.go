@@ -227,6 +227,7 @@ func TestComponent_IgnoresErrors_IfNoErrorPipeIsDefined(t *testing.T) {
 	c, inP := createErrorComponentWithNoErrorPipe(t.Context(), f, maxAttempts)
 
 	// Act
+	c.workerPool.appWg.Add(1)
 	_ = inP.send(t.Context(), input...)
 	c.workerPool.appWg.Wait(t.Context())
 
