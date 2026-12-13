@@ -156,11 +156,11 @@ func NewContextWaitGroup() *ContextWaitGroup {
 }
 
 // Add adds the provided delta to the wait group's value
-func (c *ContextWaitGroup) Add(delta int32) {
+func (c *ContextWaitGroup) Add(delta int) {
 	c.l.RLock()
-	defer c.l.RLock()
+	defer c.l.RUnlock()
 
-	if new := c.v.Add(delta); new == 0 {
+	if new := c.v.Add(int32(delta)); new == 0 {
 		c.c.Signal()
 	}
 }
