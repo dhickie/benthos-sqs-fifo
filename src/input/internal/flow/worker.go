@@ -24,10 +24,9 @@ type workerPool struct {
 
 // Creates a new worker pool.
 // Concurrency of the pool is controlled by the number of workers provided when creating the pool.
-func newWorkerPool(ctx context.Context, logger *slog.Logger, appWg *util.ContextWaitGroup, numWorkers int) *workerPool {
+func newWorkerPool(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, appWg *util.ContextWaitGroup, numWorkers int) *workerPool {
 	workers := make([]*worker, numWorkers)
 	input := make(chan *workItem)
-	wg := &sync.WaitGroup{}
 	for i := range numWorkers {
 		workers[i] = newWorker(ctx, wg, input)
 	}
@@ -41,7 +40,6 @@ func newWorkerPool(ctx context.Context, logger *slog.Logger, appWg *util.Context
 		stopped:  make(chan struct{}),
 		logger:   logger,
 	}
-	go wp.stoppedMonitor()
 
 	return wp
 }
@@ -50,7 +48,7 @@ func newWorkerPool(ctx context.Context, logger *slog.Logger, appWg *util.Context
 // This call blocks until the job has been picked up by a worker in the pool.
 // When the work is executed, it also applies the retry policy.
 // The worker won't pick up new work until the work is completed successfully or abandoned.
-func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, o map[string]*pipe, retryPolicy *retryPolicy) error {
+func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPolicy *retryPolicy) error {
 	f := func() error {
 		defer p.appWg.Add(len(job.msgs) * -1) // Reduce the counter of in-progress messages across the whole app
 
@@ -137,7 +135,7 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 			return nil
 		}
 	}
-	wi := newWorkItem(f, wg)
+	wi := newWorkItem(f)
 
 	select {
 	case <-p.ctx.Done():
@@ -145,15 +143,6 @@ func (p *workerPool) do(wg *util.ContextWaitGroup, h *handler, job *handlerJob, 
 	case p.workChan <- wi:
 		return nil
 	}
-}
-
-// Waits until all workers in the pool have stopped, then:
-// - Closes the "stopped" channel so that other processes know all the workers have stopped
-// - Closes the work channel, as no new work will be sent to it
-func (p *workerPool) stoppedMonitor() {
-	p.wg.Wait()
-	close(p.stopped)
-	close(p.workChan)
 }
 
 // A worker that makes up part of the pool and picks up work to execute
@@ -195,23 +184,20 @@ func (w *worker) run() {
 				// The work function only returns an error if the context is cancelled
 				return
 			}
-			i.wg.Done()
 		}
 	}
 }
 
 // Represents a unit of work to be executed.
 type workItem struct {
-	f  func() error           // The function to execute to do the work
-	wg *util.ContextWaitGroup // Signals when the work is complete
+	f func() error // The function to execute to do the work
 }
 
 // Creates a new work item using the provided work function.
 // The provided ContextWaitGroup is referenced by components to wait for in-progress work to
 // finish before stopping the component during shutdown.
-func newWorkItem(f func() error, wg *util.ContextWaitGroup) *workItem {
+func newWorkItem(f func() error) *workItem {
 	return &workItem{
-		f:  f,
-		wg: wg,
+		f: f,
 	}
 }

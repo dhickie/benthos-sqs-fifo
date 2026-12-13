@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test"
-	"dhickie/benthos-sqs-fifo/src/input/internal/util"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -23,8 +22,8 @@ var rng = test.NewRng(0)
 
 func TestSendAndReceive_UseSameTypeForMessage(t *testing.T) {
 	// Arrange
-	p := makePipe()
-	defer p.close()
+	wg := &sync.WaitGroup{}
+	p := makePipe(t.Context(), wg)
 	m := buildMessage()
 
 	// Act
@@ -44,8 +43,8 @@ func TestSendAndReceive_UseSameTypeForMessage(t *testing.T) {
 
 func TestSendAndReceive_SendsAndReceivesTheSameMessage(t *testing.T) {
 	// Arrange
-	p := makePipe()
-	defer p.close()
+	wg := &sync.WaitGroup{}
+	p := makePipe(t.Context(), wg)
 	m := buildMessage()
 
 	// Act
@@ -70,8 +69,8 @@ func TestSendAndReceive_SendsAndReceivesTheSameMessage(t *testing.T) {
 
 func TestChannels_CanSendAndReceiveMessages(t *testing.T) {
 	// Arrange
-	p := makePipe()
-	defer p.close()
+	wg := &sync.WaitGroup{}
+	p := makePipe(t.Context(), wg)
 	m := buildMessage()
 
 	// Act
@@ -86,7 +85,6 @@ func TestReceive_ReceivesBatchedInput(t *testing.T) {
 	// Arrange
 	bSize := 10
 	p := makeBatchPipe(bSize, time.Duration(1)*time.Minute)
-	defer p.close()
 	m := buildMessages(bSize)
 	for i := range bSize {
 		if err := p.send(t.Context(), m[i]); err != nil {
@@ -108,7 +106,6 @@ func TestReceive_ReceivesUnfilledBatchAfterBatchPeriod(t *testing.T) {
 	// Arrange
 	bSize := 10
 	p := makeBatchPipe(bSize, time.Duration(1)*time.Millisecond)
-	defer p.close()
 	m := buildMessage()
 	if err := p.send(t.Context(), m); err != nil {
 		t.Fatal(err)
@@ -124,37 +121,11 @@ func TestReceive_ReceivesUnfilledBatchAfterBatchPeriod(t *testing.T) {
 	assert.Equal(t, 1, len(r.msgs))
 }
 
-func TestClose_WaitsForPipeToBeEmpty(t *testing.T) {
-	// Arrange
-	nM := 2
-	p := makePipe()
-	m := buildMessages(nM)
-	for i := range nM {
-		if err := p.send(t.Context(), m[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Act
-	wg := startCloseRoutine(t.Context(), t, p)
-	rM := make([]*message, 0)
-	for range nM {
-		if r, err := p.receive(t.Context()); err != nil {
-			t.Fatal(err)
-		} else {
-			rM = append(rM, r.msgs...)
-		}
-	}
-	wg.Wait()
-
-	// Assert
-	assert.Equal(t, nM, len(rM))
-}
-
 func TestClose_ForceClosesPipeIfContextIsCancelled(t *testing.T) {
 	// Arrange
 	ctx, cancel := context.WithCancel(t.Context())
-	p := makePipe()
+	wg := &sync.WaitGroup{}
+	p := makePipe(ctx, wg)
 	m := buildMessage()
 	if err := p.send(t.Context(), m); err != nil {
 		cancel()
@@ -162,7 +133,6 @@ func TestClose_ForceClosesPipeIfContextIsCancelled(t *testing.T) {
 	}
 
 	// Act & Assert
-	wg := startCloseRoutine(ctx, t, p)
 	cancel()
 	wg.Wait()
 }
@@ -174,7 +144,8 @@ func TestPipe_BatchesMessagesIntoHandlerJobWithCorrectContext(t *testing.T) {
 	nextFlows := []string{"myFlow", "myOtherFlow"}
 	logger := slog.Default()
 	batchPolicy := newBatchPolicy(2, time.Minute)
-	pipe := newPipe("testPipe", batchPolicy, logger, currentFlow, nextFlows)
+	wg := &sync.WaitGroup{}
+	pipe := newPipe(t.Context(), wg, "testPipe", batchPolicy, logger, currentFlow, nextFlows)
 
 	// Act
 	pipe.send(t.Context(), input...)
@@ -199,8 +170,9 @@ func TestPipe_UnderHighLoad(t *testing.T) {
 	// Create the pipes
 	bp := newBatchPolicy(batchSize, batchPeriod)
 	pipes := make([]*pipe, nPipes)
+	pWg := &sync.WaitGroup{}
 	for i := range nPipes {
-		pipes[i] = newPipe("testpipe", bp, slog.Default(), "", []string{""})
+		pipes[i] = newPipe(t.Context(), pWg, "testpipe", bp, slog.Default(), "", []string{""})
 	}
 
 	// Start publishing & subscribing routines
@@ -321,27 +293,15 @@ func meanMany(values [][]float64) float64 {
 	return total / float64(n)
 }
 
-func startCloseRoutine(ctx context.Context, t *testing.T, ch *pipe) *sync.WaitGroup {
-	wg := sync.WaitGroup{}
-	c := util.NewAsyncCond()
-	wg.Go(func() {
-		c.Signal()
-		ch.close()
-	})
-	if err := c.Wait(ctx); err != nil { // Wait for the goroutine to start
-		t.Fatal(err)
-	}
-
-	return &wg
-}
-
-func makePipe() *pipe {
-	return newPipe("testpipe", nil, nil, "", []string{""})
+func makePipe(ctx context.Context, wg *sync.WaitGroup) *pipe {
+	return newPipe(ctx, wg, "testpipe", nil, nil, "", []string{""})
 }
 
 func makeBatchPipe(batchSize int, period time.Duration) *pipe {
 	bp := newBatchPolicy(batchSize, period)
-	return newPipe("testpipe", bp, nil, "", []string{""})
+	ctx := context.Background()
+	wg := &sync.WaitGroup{}
+	return newPipe(ctx, wg, "testpipe", bp, nil, "", []string{""})
 }
 
 func buildMessages(n int) []*TestMessage {
