@@ -297,14 +297,6 @@ func reverseBatch(_ context.Context, c HandlerContext[string, string], str []*Me
 	return o
 }
 
-func bigWorkFactory(started *util.SyncValue[bool], cont *util.SyncValue[bool]) batchHandleFunc[int, string] {
-	return func(ctx context.Context, c HandlerContext[int, string], input []*Message[int]) []*HandlerResult[string] {
-		started.Set(true)
-		cont.WaitForValue(ctx, true)
-		return itoaBatch(ctx, c, input)
-	}
-}
-
 func createComponent(ctx context.Context, handleFunc batchHandleFunc[int, string]) (*component, *pipe, *pipe) {
 	bp := newBatchPolicy(5, time.Second)
 	wg := &sync.WaitGroup{}
