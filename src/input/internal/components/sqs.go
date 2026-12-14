@@ -1,0 +1,162 @@
+package components
+
+import (
+	"context"
+	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
+	"dhickie/benthos-sqs-fifo/src/input/internal/models"
+	"errors"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
+)
+
+const maxWaitTime = 20
+
+type SqsClient struct {
+	client *sqs.Client
+	conf   *models.InputConfig
+}
+
+func NewSqsClient(client *sqs.Client, conf *models.InputConfig) *SqsClient {
+	return &SqsClient{
+		client: client,
+		conf:   conf,
+	}
+}
+
+func (c *SqsClient) ReceiveMessages(
+	ctx context.Context,
+	hc flow.HandlerContext[struct{}, *models.SqsMessage],
+	msgs []*flow.Message[struct{}]) []*flow.HandlerResult[*models.SqsMessage] {
+
+	// Get a batch of messages from the queue
+	req := sqs.ReceiveMessageInput{
+		QueueUrl:            &c.conf.QueueUrl,
+		MaxNumberOfMessages: int32(len(msgs)),
+		MessageAttributeNames: []string{
+			"All",
+		},
+		MessageSystemAttributeNames: []types.MessageSystemAttributeName{
+			"All",
+		},
+		WaitTimeSeconds: maxWaitTime,
+	}
+
+	res, err := c.client.ReceiveMessage(ctx, &req)
+	if err != nil {
+		// Return all failures if the request failed for some reason
+		return hc.Errors(msgs, err)
+	}
+
+	// Add returned messages as successes
+	results := make([]*flow.HandlerResult[*models.SqsMessage], 0, len(msgs))
+	for i, v := range res.Messages {
+		msg := models.NewSqsMessage(v, c.conf.VisibilityTimeoutSeconds)
+		results = append(results, hc.Success(msgs[i], msg))
+	}
+
+	// For any input messages that didn't result in a message from SQS, return an error so that
+	// we try again
+	for i := len(results); i < len(msgs); i++ {
+		err := errors.New("No message returned for request")
+		results = append(results, hc.Error(msgs[i], err))
+	}
+
+	return results
+}
+
+func (c *SqsClient) DeleteMessages(
+	ctx context.Context,
+	hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
+	msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage] {
+
+	// Build a map of SQS message IDs to message objects for lookup later
+	msgMap := make(map[*string]*flow.Message[*models.SqsMessage])
+	for _, v := range msgs {
+		msgMap[v.Value().Msg.MessageId] = v
+	}
+
+	// Make the request to delete the messages
+	req := sqs.DeleteMessageBatchInput{
+		QueueUrl: &c.conf.QueueUrl,
+		Entries:  make([]types.DeleteMessageBatchRequestEntry, len(msgs)),
+	}
+	for i, msg := range msgs {
+		entry := types.DeleteMessageBatchRequestEntry{
+			Id:            msg.Value().Msg.MessageId,
+			ReceiptHandle: msg.Value().Msg.ReceiptHandle,
+		}
+		req.Entries[i] = entry
+	}
+
+	res, err := c.client.DeleteMessageBatch(ctx, &req)
+	if err != nil {
+		return hc.Errors(msgs, err)
+	}
+
+	// Build the handler result objects based on successful and unsuccessful deletes
+	results := make([]*flow.HandlerResult[*models.SqsMessage], 0, len(msgs))
+	for _, v := range res.Successful {
+		inputMsg := msgMap[v.Id]
+		results = append(results, hc.Success(inputMsg, inputMsg.Value()))
+	}
+
+	for _, v := range res.Failed {
+		inputMsg := msgMap[v.Id]
+		err := errors.New(*v.Message)
+		results = append(results, hc.Error(inputMsg, err))
+	}
+
+	return results
+}
+
+func (c *SqsClient) SetMessageVisibility(
+	ctx context.Context,
+	hc flow.HandlerContext[*models.VisibilityRequest, *models.SqsMessage],
+	msgs []*flow.Message[*models.VisibilityRequest]) []*flow.HandlerResult[*models.SqsMessage] {
+
+	// Build a map of SQS message IDs to message objects for lookup later
+	msgMap := make(map[*string]*flow.Message[*models.VisibilityRequest])
+	for _, v := range msgs {
+		msgMap[v.Value().Msg.Msg.MessageId] = v
+	}
+
+	// Make the request to change the visibility
+	req := sqs.ChangeMessageVisibilityBatchInput{
+		QueueUrl: &c.conf.QueueUrl,
+		Entries:  []types.ChangeMessageVisibilityBatchRequestEntry{},
+	}
+	for _, msg := range msgs {
+		entry := types.ChangeMessageVisibilityBatchRequestEntry{
+			Id:                msg.Value().Msg.Msg.MessageId,
+			ReceiptHandle:     msg.Value().Msg.Msg.ReceiptHandle,
+			VisibilityTimeout: int32(c.conf.VisibilityTimeoutSeconds),
+		}
+		req.Entries = append(req.Entries, entry)
+	}
+
+	res, err := c.client.ChangeMessageVisibilityBatch(ctx, &req)
+	if err != nil {
+		return hc.Errors(msgs, err)
+	}
+
+	// Build the handler result objects based on successful and unsuccessful deletes
+	results := make([]*flow.HandlerResult[*models.SqsMessage], 0, len(msgs))
+	for _, v := range res.Successful {
+		inputMsg := msgMap[v.Id]
+		newDeadlineDuration := time.Duration(inputMsg.Value().NewDeadline) * time.Second
+		inputMsg.Value().Msg.Deadline = time.Now().Add(newDeadlineDuration)
+		result := hc.Success(inputMsg, inputMsg.Value().Msg)
+		results = append(results, result)
+	}
+
+	for _, v := range res.Failed {
+		inputMsg := msgMap[v.Id]
+		err := errors.New(*v.Message)
+		result := hc.Error(inputMsg, err)
+		results = append(results, result)
+	}
+
+	return results
+}

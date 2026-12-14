@@ -256,6 +256,18 @@ func (c *HandlerContext[Tin, Tout]) Error(m *Message[Tin], err error) *HandlerRe
 	}
 }
 
+// Errors returns a slice of HandlerResult objects where processing of every input message failed
+// with the provided error.
+// Returning a success or error result is optional - you can halt the execution of the flow by simply
+// not returning a result.
+func (c *HandlerContext[Tin, Tout]) Errors(m []*Message[Tin], err error) []*HandlerResult[Tout] {
+	results := make([]*HandlerResult[Tout], 0, len(m))
+	for _, v := range m {
+		results = append(results, c.Error(v, err))
+	}
+	return results
+}
+
 // SplitHandlerContext provides access to contextual information about the flow in which a split handler is executing.
 // It also provides methods for creating a result object to return from the handler.
 // Tin is the type of data that is sent to the handler.
