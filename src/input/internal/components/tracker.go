@@ -1,0 +1,139 @@
+package components
+
+import (
+	"context"
+	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
+	"dhickie/benthos-sqs-fifo/src/input/internal/models"
+)
+
+// TODO - probably shouldn't be passing pointers to the same message around - pass the value instead
+type Tracker struct {
+	groupsById  map[string][]*models.SqsMessage
+	msgsById    map[string]*models.SqsMessage
+	pendingChan chan *models.SqsMessage
+	maxAttempts int
+}
+
+func NewTracker(conf *models.InputConfig) *Tracker {
+	return &Tracker{
+		groupsById:  make(map[string][]*models.SqsMessage),
+		msgsById:    make(map[string]*models.SqsMessage),
+		pendingChan: make(chan *models.SqsMessage, conf.MaxInFlightMessages),
+		maxAttempts: conf.MaxProcessingAttempts,
+	}
+}
+
+func (t *Tracker) GetNextMessage(ctx context.Context) (*models.SqsMessage, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case msg := <-t.pendingChan:
+		return msg, nil
+	}
+}
+
+func (t *Tracker) AddMessage(
+	_ context.Context,
+	_ flow.EndHandlerContext[*models.SqsMessage],
+	msg *flow.Message[*models.SqsMessage]) *flow.EndHandlerResult {
+
+	sqsMessage := msg.Value()
+	groupId := sqsMessage.GetGroupId()
+	if group, ok := t.groupsById[groupId]; ok {
+		group = append(group, sqsMessage)
+	} else {
+		group = make([]*models.SqsMessage, 0)
+		t.groupsById[groupId] = group
+		group = append(group, sqsMessage)
+
+		// Since this group is new, make the first message available to the input
+		t.pendingChan <- sqsMessage
+	}
+
+	return nil
+}
+
+func (t *Tracker) RemoveMessage(
+	_ context.Context,
+	hc flow.HandlerContext[*models.SqsMessage, struct{}],
+	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[struct{}] {
+
+	sqsMsg := msg.Value()
+	groupId := sqsMsg.GetGroupId()
+	msgId := *sqsMsg.Msg.MessageId
+
+	if group, ok := t.groupsById[groupId]; ok {
+		group = group[1:]
+		if len(group) > 0 {
+			// Make the next message available from this group if there is one
+			t.pendingChan <- group[0]
+		} else {
+			delete(t.groupsById, groupId)
+		}
+	}
+
+	delete(t.msgsById, msgId)
+
+	return hc.Success(msg, struct{}{})
+}
+
+func (t *Tracker) GetMessageById(
+	_ context.Context,
+	hc flow.HandlerContext[string, *models.SqsMessage],
+	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
+
+	msgId := msg.Value()
+	if sqsMsg, ok := t.msgsById[msgId]; ok {
+		return hc.Success(msg, sqsMsg)
+	}
+
+	// Unknown message ID, ignore the request
+	return nil
+}
+
+func (t *Tracker) GetAllMessages(
+	_ context.Context,
+	hc flow.HandlerContext[struct{}, []*models.SqsMessage],
+	msg *flow.Message[struct{}]) *flow.HandlerResult[[]*models.SqsMessage] {
+
+	msgs := make([]*models.SqsMessage, 0, len(t.msgsById))
+	for _, v := range t.msgsById {
+		msgs = append(msgs, v)
+	}
+
+	return hc.Success(msg, msgs)
+}
+
+func (t *Tracker) AddProcessAttempt(
+	_ context.Context,
+	hc flow.HandlerContext[string, *models.SqsMessage],
+	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
+
+	msgId := msg.Value()
+	if sqsMsg, ok := t.msgsById[msgId]; ok {
+		sqsMsg.AttemptNo++
+
+		if sqsMsg.AttemptNo > t.maxAttempts {
+			// Limit reached, abandon the message
+			return hc.Success(msg, sqsMsg)
+		} else {
+			// Make the message available again
+			t.pendingChan <- sqsMsg
+		}
+	}
+
+	return nil
+}
+
+func (t *Tracker) SetMessageVisibility(
+	_ context.Context,
+	_ flow.EndHandlerContext[*models.SqsMessage],
+	msg *flow.Message[*models.SqsMessage]) *flow.EndHandlerResult {
+
+	sqsMsg := msg.Value()
+	if storedMsg, ok := t.msgsById[*sqsMsg.Msg.MessageId]; ok {
+		storedMsg.Deadline = sqsMsg.Deadline
+	}
+
+	return nil
+}
