@@ -220,6 +220,18 @@ func (c *EndHandlerContext[Tin]) Error(m *Message[Tin], err error) *EndHandlerRe
 	}
 }
 
+// Errors returns a slice of EndHandlerResult objects where processing of every input message failed
+// with the provided error.
+// Returning a success or error result is optional - you can halt the execution of the flow by simply
+// not returning a result.
+func (c *EndHandlerContext[Tin]) Errors(m []*Message[Tin], err error) []*EndHandlerResult {
+	results := make([]*EndHandlerResult, 0, len(m))
+	for _, v := range m {
+		results = append(results, c.Error(v, err))
+	}
+	return results
+}
+
 // HandlerContext provides access to contextual information about the flow in which a handler is executing.
 // It also provides methods for creating a result object to return from the handler.
 // Tin is the type of data that is sent to the handler, while Tout is the type of data that is returned by the handler.
@@ -231,16 +243,22 @@ func (c *HandlerContext[Tin, Tout]) CurrentFlow() string {
 }
 
 // Success returns a HandlerResult object for the successful handling of a message, for the provided
-// input message and result value.
+// input message and one or more result values.
 // Returning a success or error result is optional - you can halt the execution of the flow by simply
 // not returning a result.
-func (c *HandlerContext[Tin, Tout]) Success(m *Message[Tin], value Tout) *HandlerResult[Tout] {
+func (c *HandlerContext[Tin, Tout]) Success(m *Message[Tin], values ...Tout) *HandlerResult[Tout] {
+	results := make([]ResultValue, 0, len(values))
+	for _, v := range values {
+		result := ResultValue{
+			value:    v,
+			flowName: c.nextFlows[0],
+		}
+		results = append(results, result)
+	}
 	return &HandlerResult[Tout]{
-		id:  m.id,
-		err: nil,
-		results: []ResultValue{
-			{value: value, flowName: c.nextFlows[0]},
-		},
+		id:      m.id,
+		err:     nil,
+		results: results,
 	}
 }
 

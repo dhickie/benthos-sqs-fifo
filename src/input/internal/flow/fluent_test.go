@@ -174,12 +174,7 @@ func TestFluentApi_CanCreateApp_WithSimpleFlow(t *testing.T) {
 	// Arrange
 	in := 123
 	expectedOut := "321"
-
-	var actualOut string
-	mu := &sync.Mutex{}
-	cond := sync.NewCond(mu)
-	mu.Lock()
-	defer mu.Unlock()
+	resultChan := make(chan string, 1)
 
 	tr := NewManualTrigger[int]()
 	a := App("myApp").
@@ -192,12 +187,7 @@ func TestFluentApi_CanCreateApp_WithSimpleFlow(t *testing.T) {
 				WithHandler(
 					EndHandler[string]("handler2").
 						WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
-							mu.Lock()
-							defer mu.Unlock()
-
-							actualOut = reverse(i.Value())
-							cond.Signal()
-
+							resultChan <- reverse(i.Value())
 							return nil
 						}),
 				).
@@ -212,10 +202,52 @@ func TestFluentApi_CanCreateApp_WithSimpleFlow(t *testing.T) {
 
 	// Act
 	require.NoError(t, tr.Trigger(t.Context(), in))
-	cond.Wait()
+	actualOut := <-resultChan
 
 	// Assert
 	assert.Equal(t, expectedOut, actualOut)
+}
+
+func TestFluentApi_CanCreateApp_WithHandlerThatReturnsMultipleResults(t *testing.T) {
+	// Arrange
+	in := 123
+	expectedOut := []string{"321", "421"}
+	resultChan := make(chan string, 1)
+
+	tr := NewManualTrigger[int]()
+	a := App("myApp").
+		WithFlow(
+			Flow[int]("myFlow").
+				WithHandler(
+					Handler[int, string]("handler1").
+						WithHandleFunc(func(_ context.Context, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+							return c.Success(i, strconv.Itoa(i.Value()), strconv.Itoa(i.Value()+1))
+						}),
+				).
+				WithHandler(
+					EndHandler[string]("handler2").
+						WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+							resultChan <- reverse(i.Value())
+							return nil
+						}),
+				).
+				WithTrigger(tr),
+		)
+	built, err := a.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer built.Stop(t.Context())
+
+	// Act
+	require.NoError(t, tr.Trigger(t.Context(), in))
+	actualOut1 := <-resultChan
+	actualOut2 := <-resultChan
+
+	// Assert
+	assert.Equal(t, expectedOut[0], actualOut1)
+	assert.Equal(t, expectedOut[1], actualOut2)
 }
 
 func TestFluentApi_CanCreateApp_WhichRetriesFailures(t *testing.T) {

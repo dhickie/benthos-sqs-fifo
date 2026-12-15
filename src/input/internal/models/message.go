@@ -34,7 +34,7 @@ func (msg *SqsMessage) GetGroupId() string {
 }
 
 func (msg *SqsMessage) RemainingDeadline() int {
-	return int(msg.Deadline.Sub(time.Now()).Seconds())
+	return int(time.Until(msg.Deadline).Seconds())
 }
 
 func (msg *SqsMessage) RefreshDeadline(extensionSeconds int) {

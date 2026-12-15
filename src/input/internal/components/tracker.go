@@ -7,6 +7,8 @@ import (
 )
 
 // TODO - probably shouldn't be passing pointers to the same message around - pass the value instead
+// TODO - add all the comments
+// TODO - add appropriate logging to components
 type Tracker struct {
 	groupsById  map[string][]*models.SqsMessage
 	msgsById    map[string]*models.SqsMessage
@@ -93,21 +95,21 @@ func (t *Tracker) GetMessageById(
 
 func (t *Tracker) GetAllMessages(
 	_ context.Context,
-	hc flow.HandlerContext[struct{}, []*models.SqsMessage],
-	msg *flow.Message[struct{}]) *flow.HandlerResult[[]*models.SqsMessage] {
+	hc flow.HandlerContext[struct{}, *models.SqsMessage],
+	msg *flow.Message[struct{}]) *flow.HandlerResult[*models.SqsMessage] {
 
 	msgs := make([]*models.SqsMessage, 0, len(t.msgsById))
 	for _, v := range t.msgsById {
 		msgs = append(msgs, v)
 	}
 
-	return hc.Success(msg, msgs)
+	return hc.Success(msg, msgs...)
 }
 
 func (t *Tracker) AddProcessAttempt(
 	_ context.Context,
-	hc flow.HandlerContext[string, *models.SqsMessage],
-	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
+	hc flow.HandlerContext[string, *models.VisibilityRequest],
+	msg *flow.Message[string]) *flow.HandlerResult[*models.VisibilityRequest] {
 
 	msgId := msg.Value()
 	if sqsMsg, ok := t.msgsById[msgId]; ok {
@@ -115,7 +117,11 @@ func (t *Tracker) AddProcessAttempt(
 
 		if sqsMsg.AttemptNo > t.maxAttempts {
 			// Limit reached, abandon the message
-			return hc.Success(msg, sqsMsg)
+			req := &models.VisibilityRequest{
+				Msg:         sqsMsg,
+				NewDeadline: 0,
+			}
+			return hc.Success(msg, req)
 		} else {
 			// Make the message available again
 			t.pendingChan <- sqsMsg

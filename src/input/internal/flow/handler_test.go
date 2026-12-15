@@ -204,6 +204,29 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_WithNoError(t 
 	assert.NoError(t, result[0].err)
 }
 
+func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_AndMultipleResults(t *testing.T) {
+	// Arrange
+	in := buildHandlerMessages([]int{1})
+	expectedOut := []string{"1", "2"}
+	handleFunc := func(_ context.Context, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+		return c.Success(i, strconv.Itoa(i.Value()), strconv.Itoa(i.Value()+1))
+	}
+	handler := newHandler("myHandler", handleFunc)
+
+	// Act
+	result := handler.handle(t.Context(), hCtx, in)
+
+	// Assert
+	assert.Len(t, result, 1)
+	assert.Equal(t, in[0].id, result[0].id)
+	assert.NoError(t, result[0].err)
+	assert.Len(t, result[0].results, 2)
+	for i, v := range result[0].results {
+		assert.Equal(t, hCtx.currentFlow, v.flowName)
+		assert.Equal(t, expectedOut[i], v.value)
+	}
+}
+
 func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_WithError(t *testing.T) {
 	// Arrange
 	in := buildHandlerMessages([]int{1})

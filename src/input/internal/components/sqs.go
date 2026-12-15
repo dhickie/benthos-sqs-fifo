@@ -122,21 +122,13 @@ func (c *SqsClient) SetMessageVisibility(
 		msgMap[v.Value().Msg.Msg.MessageId] = v
 	}
 
-	// Make the request to change the visibility
-	req := sqs.ChangeMessageVisibilityBatchInput{
-		QueueUrl: &c.conf.QueueUrl,
-		Entries:  []types.ChangeMessageVisibilityBatchRequestEntry{},
-	}
-	for _, msg := range msgs {
-		entry := types.ChangeMessageVisibilityBatchRequestEntry{
-			Id:                msg.Value().Msg.Msg.MessageId,
-			ReceiptHandle:     msg.Value().Msg.Msg.ReceiptHandle,
-			VisibilityTimeout: int32(c.conf.VisibilityTimeoutSeconds),
-		}
-		req.Entries = append(req.Entries, entry)
+	requests := make([]*models.VisibilityRequest, 0, len(msgs))
+	for _, v := range msgs {
+		request := v.Value()
+		requests = append(requests, request)
 	}
 
-	res, err := c.client.ChangeMessageVisibilityBatch(ctx, &req)
+	res, err := c.setVisibility(ctx, requests)
 	if err != nil {
 		return hc.Errors(msgs, err)
 	}
@@ -159,4 +151,62 @@ func (c *SqsClient) SetMessageVisibility(
 	}
 
 	return results
+}
+
+func (c *SqsClient) ResetMessageVisibility(
+	ctx context.Context,
+	hc flow.EndHandlerContext[*models.SqsMessage],
+	msgs []*flow.Message[*models.SqsMessage]) []*flow.EndHandlerResult {
+
+	// Build a map of SQS message IDs to message objects for lookup later
+	msgMap := make(map[*string]*flow.Message[*models.SqsMessage])
+	for _, v := range msgs {
+		msgMap[v.Value().Msg.MessageId] = v
+	}
+
+	requests := make([]*models.VisibilityRequest, 0, len(msgs))
+	for _, v := range msgs {
+		request := &models.VisibilityRequest{
+			Msg:         v.Value(),
+			NewDeadline: 0,
+		}
+		requests = append(requests, request)
+	}
+	res, err := c.setVisibility(ctx, requests)
+	if err != nil {
+		return hc.Errors(msgs, err)
+	}
+
+	// Build the handler result for the ones which failed
+	results := make([]*flow.EndHandlerResult, 0, len(res.Failed))
+	for _, v := range res.Failed {
+		inputMsg := msgMap[v.Id]
+		err := errors.New(*v.Message)
+		result := hc.Error(inputMsg, err)
+		results = append(results, result)
+	}
+
+	return results
+}
+
+func (c *SqsClient) setVisibility(
+	ctx context.Context,
+	msgs []*models.VisibilityRequest) (*sqs.ChangeMessageVisibilityBatchOutput, error) {
+
+	// Make the request to change the visibility
+	req := sqs.ChangeMessageVisibilityBatchInput{
+		QueueUrl: &c.conf.QueueUrl,
+		Entries:  []types.ChangeMessageVisibilityBatchRequestEntry{},
+	}
+	for _, msg := range msgs {
+		entry := types.ChangeMessageVisibilityBatchRequestEntry{
+			Id:                msg.Msg.Msg.MessageId,
+			ReceiptHandle:     msg.Msg.Msg.ReceiptHandle,
+			VisibilityTimeout: int32(c.conf.VisibilityTimeoutSeconds),
+		}
+		req.Entries = append(req.Entries, entry)
+	}
+
+	res, err := c.client.ChangeMessageVisibilityBatch(ctx, &req)
+	return res, err
 }

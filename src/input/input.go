@@ -2,13 +2,13 @@ package sqs_fifo
 
 import (
 	"context"
-	"dhickie/benthos-sqs-fifo/src/input/internal/aws"
+	"dhickie/benthos-sqs-fifo/src/input/internal/components"
+	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
-	"dhickie/benthos-sqs-fifo/src/input/internal/reading"
-	"dhickie/benthos-sqs-fifo/src/input/internal/tracking"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/redpanda-data/benthos/v4/public/service"
 )
 
@@ -20,24 +20,119 @@ const (
 
 	attKeyReceiveCount = "ApproximateReceiveCount"
 	attKeyGroupId      = "MessageGroupId"
+
+	maxSqsBatchSize = 10
 )
 
 // SqsFifoInput is the top level object that interacts with the Connect SDK.
 type SqsFifoInput struct {
-	conf     *models.InputConfig    // The configuration for the input
-	reader   *reading.SqsFifoReader // Reads from the queue, and makes messages available for processing.
-	ackChan  chan *string           // Channel used to indicate a message has been processed successfully.
-	nackChan chan *string           // Channel used to indicate a message has not been processed successfully.
-	lt       *util.Lifetime         // Used to manage the lt of child goroutines
-	logger   *service.Logger        // Used to write custom logs
+	conf      *models.InputConfig   // The configuration for the input
+	app       *flow.AppBuilder      // The app builder from the flow framework
+	tracker   *components.Tracker   // Tracks the state of any messages pulled by the input
+	sqsClient *components.SqsClient // Manages interaction with SQS
+	refresher *components.Refresher // Manages refreshing message deadlines at an appropriate time
 }
 
 // NewSqsFifoInput returns a new input object, ready for connecting to SQS
-func NewSqsFifoInput(sqsClient aws.ISqsClient, conf *models.InputConfig, logger *service.Logger) *SqsFifoInput {
-	lt := util.NewLifetime(logger)
-	readCond := util.NewAsyncCond()
-	tracker := tracking.NewMessageTracker(conf, readCond, sqsClient, lt, logger)
-	reader := reading.NewSqsFifoReader(tracker, readCond, sqsClient, conf, lt, logger)
+func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *service.Logger) *SqsFifoInput {
+	// Build our component implementations
+	tracker := components.NewTracker(conf)
+	client := components.NewSqsClient(sqsClient, conf)
+	refresher := components.NewRefresher(conf.VisibilityTimeoutSeconds)
+
+	// Build the triggers
+	receiveTrigger := flow.NewManualTrigger[struct{}]()
+	ackTrigger := flow.NewManualTrigger[string]()
+	nackTrigger := flow.NewManualTrigger[string]()
+	refreshTrigger := flow.NewTimerTrigger(time.Second, struct{}{})
+
+	// Define the flows
+	// TODO - Figure out what to do with re-used handlers
+	// TODO - check retry policies
+	// TODO - check error flows
+	// TODO - add components
+	// TODO - configure logger
+	receiveMsgsFlow := flow.Flow[struct{}]("receiveMessages").
+		WithHandler(
+			flow.Handler[struct{}, *models.SqsMessage]("sqsReceiveMessages").
+				WithBatching(maxSqsBatchSize, time.Second).
+				WithRetryPeriod(time.Duration(0)). // We use long polling so retry immediately
+				WithHandleFunc(client.ReceiveMessages),
+		).
+		WithHandler(
+			flow.EndHandler[*models.SqsMessage]("trackerAddMessage").
+				WithHandleFunc(tracker.AddMessage),
+		).
+		WithTrigger(receiveTrigger)
+	ackFlow := flow.Flow[string]("ack").
+		WithHandler(
+			flow.Handler[string, *models.SqsMessage]("getMessageById").
+				WithHandleFunc(tracker.GetMessageById),
+		).
+		WithHandler(
+			flow.Handler[*models.SqsMessage, *models.SqsMessage]("sqsDeleteMessage").
+				WithBatching(maxSqsBatchSize, time.Second).
+				WithHandleFunc(client.DeleteMessages),
+		).
+		WithHandler(
+			flow.Handler[*models.SqsMessage, struct{}]("trackerRemoveMessage").
+				WithHandleFunc(tracker.RemoveMessage),
+		).
+		WithFlow(receiveMsgsFlow).
+		WithTrigger(ackTrigger)
+	nackFlow := flow.Flow[string]("nack").
+		WithHandler(
+			flow.Handler[string, *models.VisibilityRequest]("trackerAddAttempt").
+				WithHandleFunc(tracker.AddProcessAttempt),
+		).
+		WithHandler(
+			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("sqsSetVisibility").
+				WithBatching(maxSqsBatchSize, time.Second).
+				WithHandleFunc(client.SetMessageVisibility),
+		).
+		WithHandler(
+			flow.Handler[*models.SqsMessage, struct{}]("trackerRemoveMessage").
+				WithHandleFunc(tracker.RemoveMessage),
+		).
+		WithFlow(receiveMsgsFlow).
+		WithTrigger(nackTrigger)
+	refreshFlow := flow.Flow[struct{}]("refreshDeadlines").
+		WithHandler(
+			flow.Handler[struct{}, *models.SqsMessage]("trackerGetAllMessages").
+				WithHandleFunc(tracker.GetAllMessages),
+		).
+		WithHandler(
+			flow.Handler[*models.SqsMessage, *models.VisibilityRequest]("refresherCheckDeadline").
+				WithHandleFunc(refresher.CheckDeadline),
+		).
+		WithHandler(
+			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("sqsSetVisibility").
+				WithBatching(maxSqsBatchSize, time.Second).
+				WithHandleFunc(client.SetMessageVisibility),
+		).
+		WithHandler(
+			flow.EndHandler[*models.SqsMessage]("trackerSetVisibility").
+				WithHandleFunc(tracker.SetMessageVisibility),
+		).
+		WithTrigger(refreshTrigger)
+	stopFlow := flow.Flow[struct{}]("resetVisibilityTimeouts").
+		WithHandler(
+			flow.Handler[struct{}, *models.SqsMessage]("trackerGetAllMessages").
+				WithHandleFunc(tracker.GetAllMessages),
+		).
+		WithHandler(
+			flow.EndHandler[*models.SqsMessage]("sqsSetVisibility").
+				WithMaxAttempts(1).
+				WithBatching(maxSqsBatchSize, time.Duration(100)*time.Millisecond).
+				WithHandleFunc(client.ResetMessageVisibility),
+		)
+
+	// Define the app
+	app := flow.App("sqs-fifo-input").
+		WithFlow(ackFlow).
+		WithFlow(nackFlow).
+		WithFlow(refreshFlow).
+		WithStopFlow(struct{}{}, stopFlow)
 
 	return &SqsFifoInput{
 		conf:     conf,
