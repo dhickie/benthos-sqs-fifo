@@ -1,7 +1,6 @@
 package test
 
 import (
-	"dhickie/benthos-sqs-fifo/src/input/internal/aws"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/wait"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
@@ -103,16 +102,4 @@ func CreateMessagesWithDeadline(nGroups, nMsgs, deadlineSeconds int) []*models.S
 	})
 
 	return msgs
-}
-
-func BatchSuccessResult(msgs []*models.SqsMessage) *aws.BatchOpResult {
-	ids := util.Transform(msgs, func(m *models.SqsMessage) *aws.BatchItemSuccess {
-		return &aws.BatchItemSuccess{
-			MsgId: *m.Msg.MessageId,
-		}
-	})
-	return &aws.BatchOpResult{
-		Successes: ids,
-		Failures:  []*aws.BatchItemFailure{},
-	}
 }
