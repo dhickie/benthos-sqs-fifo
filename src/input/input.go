@@ -72,6 +72,16 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 				WithHandleFunc(tracker.AddMessage),
 		).
 		WithTrigger(receiveTrigger)
+	purgeGroupFlow := flow.Flow[*models.SqsMessage]("purgeGroup").
+		WithHandler(
+			flow.Handler[*models.SqsMessage, []*models.SqsMessage]("trackerPurgeGroup").
+				WithHandleFunc(tracker.PurgeGroup),
+		).
+		WithHandler(
+			flow.Handler[[]*models.SqsMessage, struct{}]("sqsResetGroupVisibility").
+				WithHandleFunc(client.ResetGroupVisibility),
+		).
+		WithFlow(receiveMsgsFlow)
 	ackFlow := flow.Flow[string]("ack").
 		WithHandler(
 			flow.Handler[string, *models.SqsMessage]("getMessageById").
@@ -80,6 +90,8 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 		WithHandler(
 			flow.Handler[*models.SqsMessage, *models.SqsMessage]("sqsDeleteMessage").
 				WithBatching(maxSqsBatchSize, time.Second).
+				WithMaxAttempts(3).
+				WithErrorFlow(purgeGroupFlow).
 				WithHandleFunc(client.DeleteMessages),
 		).
 		WithHandler(
@@ -90,19 +102,10 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 		WithTrigger(ackTrigger)
 	nackFlow := flow.Flow[string]("nack").
 		WithHandler(
-			flow.Handler[string, *models.VisibilityRequest]("trackerAddAttempt").
+			flow.Handler[string, *models.SqsMessage]("trackerAddAttempt").
 				WithHandleFunc(tracker.AddProcessAttempt),
 		).
-		WithHandler(
-			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("nackSqsSetVisibility").
-				WithBatching(maxSqsBatchSize, time.Second).
-				WithHandleFunc(client.SetMessageVisibility),
-		).
-		WithHandler(
-			flow.Handler[*models.SqsMessage, struct{}]("nackTrackerRemoveMessage").
-				WithHandleFunc(tracker.RemoveMessage),
-		).
-		WithFlow(receiveMsgsFlow).
+		WithFlow(purgeGroupFlow).
 		WithTrigger(nackTrigger)
 	refreshFlow := flow.Flow[struct{}]("refreshDeadlines").
 		WithHandler(
@@ -110,12 +113,14 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 				WithHandleFunc(tracker.GetAllMessages),
 		).
 		WithHandler(
-			flow.Handler[*models.SqsMessage, *models.VisibilityRequest]("refresherCheckDeadline").
+			flow.Handler[*models.SqsMessage, *models.SqsMessage]("refresherCheckDeadline").
 				WithHandleFunc(refresher.CheckDeadline),
 		).
 		WithHandler(
-			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("refreshSqsSetVisibility").
+			flow.Handler[*models.SqsMessage, *models.SqsMessage]("refreshSqsSetVisibility").
 				WithBatching(maxSqsBatchSize, time.Second).
+				WithMaxAttempts(3).
+				WithErrorFlow(purgeGroupFlow).
 				WithHandleFunc(client.SetMessageVisibility),
 		).
 		WithHandler(

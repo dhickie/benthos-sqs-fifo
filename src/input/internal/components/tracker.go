@@ -55,6 +55,8 @@ func (t *Tracker) AddMessage(
 	return nil
 }
 
+// RemoveMessage removes the provided message from the tracker, and if there are more messages from
+// its group available, makes them available to send down the benthos pipeline.
 func (t *Tracker) RemoveMessage(
 	_ context.Context,
 	hc flow.HandlerContext[*models.SqsMessage, struct{}],
@@ -77,6 +79,27 @@ func (t *Tracker) RemoveMessage(
 	delete(t.msgsById, msgId)
 
 	return hc.Success(msg, struct{}{})
+}
+
+// PurgeGroup removes all messages for a particular group from the tracker, based on the incoming
+// message's group ID.
+// It passes on a collection of all purged messages.
+func (t *Tracker) PurgeGroup(
+	_ context.Context,
+	hc flow.HandlerContext[*models.SqsMessage, []*models.SqsMessage],
+	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[[]*models.SqsMessage] {
+
+	groupId := msg.Value().GetGroupId()
+
+	if groupMsgs, ok := t.groupsById[groupId]; ok {
+		for _, v := range groupMsgs {
+			delete(t.msgsById, *v.Msg.MessageId)
+		}
+
+		delete(t.groupsById, groupId)
+	}
+
+	return nil
 }
 
 func (t *Tracker) GetMessageById(
@@ -106,22 +129,22 @@ func (t *Tracker) GetAllMessages(
 	return hc.Success(msg, msgs...)
 }
 
+// AddProcessAttempt increments the counter of how many times this message has attempted by be
+// processed by the benthos pipeline. If it's hit its max attempts limit, it passes on the message
+// so that the purge handler can purge the whole group from the tracker and the messages can have
+// their visibilities reset.
 func (t *Tracker) AddProcessAttempt(
 	_ context.Context,
-	hc flow.HandlerContext[string, *models.VisibilityRequest],
-	msg *flow.Message[string]) *flow.HandlerResult[*models.VisibilityRequest] {
+	hc flow.HandlerContext[string, *models.SqsMessage],
+	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
 
 	msgId := msg.Value()
 	if sqsMsg, ok := t.msgsById[msgId]; ok {
 		sqsMsg.AttemptNo++
 
 		if sqsMsg.AttemptNo > t.maxAttempts {
-			// Limit reached, abandon the message
-			req := &models.VisibilityRequest{
-				Msg:         sqsMsg,
-				NewDeadline: 0,
-			}
-			return hc.Success(msg, req)
+			// Limit reached, abandon all messages in this group
+			return hc.Success(msg, sqsMsg)
 		} else {
 			// Make the message available again
 			t.pendingChan <- sqsMsg

@@ -5,6 +5,7 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -137,22 +138,22 @@ func (c *SqsClient) DeleteMessages(
 
 func (c *SqsClient) SetMessageVisibility(
 	ctx context.Context,
-	hc flow.HandlerContext[*models.VisibilityRequest, *models.SqsMessage],
-	msgs []*flow.Message[*models.VisibilityRequest]) []*flow.HandlerResult[*models.SqsMessage] {
+	hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
+	msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage] {
 
 	// Build a map of SQS message IDs to message objects for lookup later
-	msgMap := make(map[*string]*flow.Message[*models.VisibilityRequest])
+	msgMap := make(map[*string]*flow.Message[*models.SqsMessage])
 	for _, v := range msgs {
-		msgMap[v.Value().Msg.Msg.MessageId] = v
+		msgMap[v.Value().Msg.MessageId] = v
 	}
 
-	requests := make([]*models.VisibilityRequest, 0, len(msgs))
+	requests := make([]*models.SqsMessage, 0, len(msgs))
 	for _, v := range msgs {
 		request := v.Value()
 		requests = append(requests, request)
 	}
 
-	res, err := c.setVisibility(ctx, requests)
+	res, err := c.setVisibility(ctx, requests, c.conf.VisibilityTimeoutSeconds)
 	if err != nil {
 		return hc.Errors(msgs, err)
 	}
@@ -161,9 +162,9 @@ func (c *SqsClient) SetMessageVisibility(
 	results := make([]*flow.HandlerResult[*models.SqsMessage], 0, len(msgs))
 	for _, v := range res.Successful {
 		inputMsg := msgMap[v.Id]
-		newDeadlineDuration := time.Duration(inputMsg.Value().NewDeadline) * time.Second
-		inputMsg.Value().Msg.Deadline = time.Now().Add(newDeadlineDuration)
-		result := hc.Success(inputMsg, inputMsg.Value().Msg)
+		newDeadlineDuration := time.Duration(c.conf.VisibilityTimeoutSeconds) * time.Second
+		inputMsg.Value().Deadline = time.Now().Add(newDeadlineDuration)
+		result := hc.Success(inputMsg, inputMsg.Value())
 		results = append(results, result)
 	}
 
@@ -188,15 +189,12 @@ func (c *SqsClient) ResetMessageVisibility(
 		msgMap[v.Value().Msg.MessageId] = v
 	}
 
-	requests := make([]*models.VisibilityRequest, 0, len(msgs))
+	requests := make([]*models.SqsMessage, 0, len(msgs))
 	for _, v := range msgs {
-		request := &models.VisibilityRequest{
-			Msg:         v.Value(),
-			NewDeadline: 0,
-		}
+		request := v.Value()
 		requests = append(requests, request)
 	}
-	res, err := c.setVisibility(ctx, requests)
+	res, err := c.setVisibility(ctx, requests, 0)
 	if err != nil {
 		return hc.Errors(msgs, err)
 	}
@@ -213,9 +211,38 @@ func (c *SqsClient) ResetMessageVisibility(
 	return results
 }
 
+// ResetGroupVisibility accepts a collection of messages from the same group, and performs a best
+// effort attempt at setting their visibility to 0. Failures are ignored.
+// Passes on empty messages to the receive flow for receiving new messages.
+func (c *SqsClient) ResetGroupVisibility(
+	ctx context.Context,
+	hc flow.HandlerContext[[]*models.SqsMessage, struct{}],
+	msg *flow.Message[[]*models.SqsMessage]) *flow.HandlerResult[struct{}] {
+
+	groupMsgs := msg.Value()
+	requests := make([]*models.SqsMessage, 0, len(groupMsgs))
+	for _, v := range groupMsgs {
+		request := v
+		requests = append(requests, request)
+	}
+
+	chunks := slices.Chunk(requests, 10)
+	for v := range chunks {
+		_, err := c.setVisibility(ctx, v, 0)
+		if err != nil {
+			// Context cancelled, return the error
+			return hc.Error(msg, err)
+		}
+	}
+
+	nextMsgs := make([]struct{}, len(groupMsgs))
+	return hc.Success(msg, nextMsgs...)
+}
+
 func (c *SqsClient) setVisibility(
 	ctx context.Context,
-	msgs []*models.VisibilityRequest) (*sqs.ChangeMessageVisibilityBatchOutput, error) {
+	msgs []*models.SqsMessage,
+	visibilityDeadline int) (*sqs.ChangeMessageVisibilityBatchOutput, error) {
 
 	// Make the request to change the visibility
 	req := sqs.ChangeMessageVisibilityBatchInput{
@@ -224,9 +251,9 @@ func (c *SqsClient) setVisibility(
 	}
 	for _, msg := range msgs {
 		entry := types.ChangeMessageVisibilityBatchRequestEntry{
-			Id:                msg.Msg.Msg.MessageId,
-			ReceiptHandle:     msg.Msg.Msg.ReceiptHandle,
-			VisibilityTimeout: int32(c.conf.VisibilityTimeoutSeconds),
+			Id:                msg.Msg.MessageId,
+			ReceiptHandle:     msg.Msg.ReceiptHandle,
+			VisibilityTimeout: int32(visibilityDeadline),
 		}
 		req.Entries = append(req.Entries, entry)
 	}
