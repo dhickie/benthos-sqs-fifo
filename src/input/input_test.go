@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConnectionTest_ReturnsSuccess_WhenQueueVisibilityTimeoutIsRetrievedSuccessfully(t *testing.T) {
@@ -44,8 +45,8 @@ func TestConnectionTest_SetsVisibilityTimeout(t *testing.T) {
 func TestConnectionTest_ReturnsFailure_IfSqsCallFails(t *testing.T) {
 	// Arrange
 	setupSqs := func(client *mocks.MockSqsClient) {
-		client.On("GetQueueVisibilityTimeout", mock.Anything).Unset()
-		client.On("GetQueueVisibilityTimeout", mock.Anything).Return(0, errors.New("fail"))
+		client.On("GetQueueAttributes", mock.Anything, mock.Anything, mock.Anything).Unset()
+		client.On("GetQueueAttributes", mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("fail"))
 	}
 	input := createInput(t, nil, setupSqs)
 
@@ -57,17 +58,17 @@ func TestConnectionTest_ReturnsFailure_IfSqsCallFails(t *testing.T) {
 }
 
 // Also tests Read() and returned ack function
-func TestConnect_StartsCallbackLoop_AndProcessesAcks(t *testing.T) {
+func TestConnect_BuildsApp_AndStartsProcessingAcks(t *testing.T) {
 	// Arrange
 	setupConf := func(config *models.InputConfig) {
 		config.MaxPendingAcks = 1
 	}
-	msgs := test.CreateMessages(1, 2)
+	msgs := test.CreateRawMessages(1, 2)
 	setupSqs := func(client *mocks.MockSqsClient) {
 		// Return two messages from the same group, so we can check that the first message has been acked
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Return(msgs, nil).Once()
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Return([]*models.SqsMessage{}, nil)
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(msgs, nil).Once()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return([]types.Message{}, nil)
 	}
 	input := createInput(t, setupConf, setupSqs)
 	t.Cleanup(func() {
@@ -93,26 +94,27 @@ func TestConnect_StartsCallbackLoop_AndProcessesAcks(t *testing.T) {
 	}
 
 	// Assert
-	msg1Bytes, err1 := msg1.AsBytes()
-	msg2Bytes, err2 := msg2.AsBytes()
-	assert.NoError(t, err1, "The first message should have been converted to bytes")
-	assert.Equal(t, []byte(*msgs[0].Msg.Body), msg1Bytes, "The first message should have been received")
-	assert.NoError(t, err2, "The second message should have been converted to bytes")
-	assert.EqualValues(t, []byte(*msgs[1].Msg.Body), msg2Bytes, "The second message should have been received")
+	msg1Bytes, err := msg1.AsBytes()
+	require.NoError(t, err)
+	msg2Bytes, err := msg2.AsBytes()
+	require.NoError(t, err)
+
+	assert.Equal(t, []byte(*msgs[0].Body), msg1Bytes, "The first message should have been received")
+	assert.EqualValues(t, []byte(*msgs[1].Body), msg2Bytes, "The second message should have been received")
 }
 
-func TestConnect_StartsCallbackLoop_AndProcessesNacks(t *testing.T) {
+func TestConnect_BuildsApp_AndStartsProcessingNacks(t *testing.T) {
 	// Arrange
 	setupConf := func(config *models.InputConfig) {
 		config.MaxPendingAcks = 1
 		config.MaxProcessingAttempts = 1
 	}
-	msgs := test.CreateMessages(2, 2)
+	msgs := test.CreateRawMessages(2, 2)
 	setupSqs := func(client *mocks.MockSqsClient) {
 		// Return two messages from the same group, so we can check that the first message has been acked
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Return(msgs, nil).Once()
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Return([]*models.SqsMessage{}, nil)
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(msgs, nil).Once()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return([]types.Message{}, nil)
 	}
 	input := createInput(t, setupConf, setupSqs)
 	t.Cleanup(func() {
@@ -120,22 +122,14 @@ func TestConnect_StartsCallbackLoop_AndProcessesNacks(t *testing.T) {
 	})
 
 	// Act
-	cErr := input.Connect(t.Context()) // Connect the input
-	if cErr != nil {
-		t.Fatal(cErr)
-	}
-	msg1, ackFunc, rErr1 := input.Read(t.Context()) // Read the first message
-	if rErr1 != nil {
-		t.Fatal(rErr1)
-	}
-	aErr := ackFunc(t.Context(), errors.New("fail")) // Nack the message
-	if aErr != nil {
-		t.Fatal(aErr)
-	}
-	msg2, ackFunc, rErr2 := input.Read(t.Context()) // Read the second message
-	if rErr2 != nil {
-		t.Fatal(rErr2)
-	}
+	err := input.Connect(t.Context()) // Connect the input
+	require.NoError(t, err)
+	msg1, ackFunc, err := input.Read(t.Context()) // Read the first message
+	require.NoError(t, err)
+	err = ackFunc(t.Context(), errors.New("fail")) // Nack the message
+	require.NoError(t, err)
+	msg2, ackFunc, err := input.Read(t.Context()) // Read the second message
+	require.NoError(t, err)
 
 	// Assert
 	msg1GroupId, ok := msg1.MetaGet(metaKeyGroupId)
@@ -147,8 +141,8 @@ func TestConnect_StartsCallbackLoop_AndProcessesNacks(t *testing.T) {
 
 func TestNext_GetsMessagesWithExpectedMetadata(t *testing.T) {
 	// Arrange
-	msgs := test.CreateMessages(1, 1)
-	msgs[0].Msg.Attributes[attKeyReceiveCount] = "1"
+	msgs := test.CreateRawMessages(1, 1)
+	msgs[0].Attributes[attKeyReceiveCount] = "1"
 	testAttributeDataType := "string"
 	testAttributeName := "testAttribute"
 	testAttributeValue := "value"
@@ -157,33 +151,29 @@ func TestNext_GetsMessagesWithExpectedMetadata(t *testing.T) {
 		DataType:    &testAttributeDataType,
 		StringValue: &testAttributeValue,
 	}
-	msgs[0].Msg.MessageAttributes = attributes
+	msgs[0].MessageAttributes = attributes
 
 	setupSqs := func(client *mocks.MockSqsClient) {
 		// Return two messages from the same group, so we can check that the first message has been acked
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Return(msgs, nil).Once()
-		client.On("ReceiveMessages", mock.Anything, mock.Anything).Return([]*models.SqsMessage{}, nil)
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(msgs, nil).Once()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return([]types.Message{}, nil)
 	}
 	input := createInput(t, nil, setupSqs)
 	defer input.Close(t.Context())
 
 	// Act
-	cErr := input.Connect(t.Context()) // Connect the input
-	if cErr != nil {
-		t.Fatal(cErr)
-	}
-	msg, _, rErr := input.Read(t.Context()) // Read the first message
-	if rErr != nil {
-		t.Fatal(rErr)
-	}
+	err := input.Connect(t.Context()) // Connect the input
+	require.NoError(t, err)
+	msg, _, err := input.Read(t.Context()) // Read the first message
+	require.NoError(t, err)
 
 	// Assert
 	expectedAttributes := map[string]string{
-		metaKeyMsgId:         *msgs[0].Msg.MessageId,
-		metaKeyReceiptHandle: *msgs[0].Msg.ReceiptHandle,
-		metaKeyReceiveCount:  msgs[0].Msg.Attributes[attKeyReceiveCount],
-		metaKeyGroupId:       msgs[0].Msg.Attributes[attKeyGroupId],
+		metaKeyMsgId:         *msgs[0].MessageId,
+		metaKeyReceiptHandle: *msgs[0].ReceiptHandle,
+		metaKeyReceiveCount:  msgs[0].Attributes[attKeyReceiveCount],
+		metaKeyGroupId:       msgs[0].Attributes[attKeyGroupId],
 	}
 	for k, v := range expectedAttributes {
 		actual, ok := msg.MetaGet(k)
@@ -191,7 +181,7 @@ func TestNext_GetsMessagesWithExpectedMetadata(t *testing.T) {
 		assert.Equal(t, v, actual)
 	}
 
-	for k, v := range msgs[0].Msg.MessageAttributes {
+	for k, v := range msgs[0].MessageAttributes {
 		actual, ok := msg.MetaGet(k)
 		assert.True(t, ok)
 		assert.Equal(t, *v.StringValue, actual)

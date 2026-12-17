@@ -45,6 +45,13 @@ type SqsFifoInput struct {
 
 // NewSqsFifoInput returns a new input object, ready for connecting to SQS
 func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, logger *service.Logger) *SqsFifoInput {
+	var maxAckBatchSize int
+	if conf.MaxPendingAcks > maxAckBatchSize || conf.MaxPendingAcks <= 0 {
+		maxAckBatchSize = maxSqsBatchSize
+	} else {
+		maxAckBatchSize = conf.MaxPendingAcks
+	}
+
 	// Build our component implementations
 	tracker := components.NewTracker(conf)
 	client := components.NewSqsClient(sqsClient, conf)
@@ -87,7 +94,7 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 		).
 		WithHandler(
 			flow.Handler[*models.SqsMessage, *models.SqsMessage]("sqsDeleteMessage").
-				WithBatching(maxSqsBatchSize, time.Second).
+				WithBatching(maxAckBatchSize, time.Second).
 				WithMaxAttempts(3).
 				WithErrorFlow(purgeGroupFlow).
 				WithHandleFunc(client.DeleteMessages),
