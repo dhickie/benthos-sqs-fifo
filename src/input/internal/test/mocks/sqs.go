@@ -2,7 +2,7 @@ package mocks
 
 import (
 	"context"
-	"dhickie/benthos-sqs-fifo/src/input/internal/aws"
+	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 
 	"github.com/stretchr/testify/mock"
@@ -12,22 +12,52 @@ type MockSqsClient struct {
 	mock.Mock
 }
 
-func (m *MockSqsClient) SetMessageVisibility(ctx context.Context, newTimeoutSeconds int32, msgs ...*models.SqsMessage) (*aws.BatchOpResult, error) {
-	args := m.Called(ctx, newTimeoutSeconds, msgs)
-	return args.Get(0).(*aws.BatchOpResult), args.Error(1)
-}
-
-func (m *MockSqsClient) ReceiveMessages(ctx context.Context, maxMsgs int) ([]*models.SqsMessage, error) {
-	args := m.Called(ctx, maxMsgs)
-	return args.Get(0).([]*models.SqsMessage), args.Error(1)
-}
-
-func (m *MockSqsClient) DeleteMessages(ctx context.Context, msgs []*models.SqsMessage) (*aws.BatchOpResult, error) {
-	args := m.Called(ctx, msgs)
-	return args.Get(0).(*aws.BatchOpResult), args.Error(1)
-}
-
 func (m *MockSqsClient) GetQueueVisibilityTimeout(ctx context.Context) (int, error) {
 	args := m.Called(ctx)
-	return args.Int(0), args.Error(1)
+	return args.Get(0).(int), args.Error(1)
+}
+
+func (m *MockSqsClient) ReceiveMessages(
+	ctx context.Context,
+	hc flow.HandlerContext[struct{}, *models.SqsMessage],
+	msgs []*flow.Message[struct{}]) []*flow.HandlerResult[*models.SqsMessage] {
+
+	args := m.Called(ctx, hc, msgs)
+	return args.Get(0).([]*flow.HandlerResult[*models.SqsMessage])
+}
+
+func (m *MockSqsClient) DeleteMessages(
+	ctx context.Context,
+	hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
+	msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage] {
+
+	args := m.Called(ctx, hc, msgs)
+	return args.Get(0).([]*flow.HandlerResult[*models.SqsMessage])
+}
+
+func (m *MockSqsClient) SetMessageVisibility(
+	ctx context.Context,
+	hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
+	msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage] {
+
+	args := m.Called(ctx, hc, msgs)
+	return args.Get(0).([]*flow.HandlerResult[*models.SqsMessage])
+}
+
+func (m *MockSqsClient) ResetMessageVisibility(
+	ctx context.Context,
+	hc flow.EndHandlerContext[*models.SqsMessage],
+	msgs []*flow.Message[*models.SqsMessage]) []*flow.EndHandlerResult {
+
+	args := m.Called(ctx, hc, msgs)
+	return args.Get(0).([]*flow.EndHandlerResult)
+}
+
+func (m *MockSqsClient) ResetGroupVisibility(
+	ctx context.Context,
+	hc flow.HandlerContext[[]*models.SqsMessage, struct{}],
+	msg *flow.Message[[]*models.SqsMessage]) *flow.HandlerResult[struct{}] {
+
+	args := m.Called(ctx, hc, msg)
+	return args.Get(0).(*flow.HandlerResult[struct{}])
 }
