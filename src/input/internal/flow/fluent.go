@@ -187,6 +187,10 @@ func (a *AppBuilder) applyDefaults() {
 		v.applyDefaults(appliedTracker)
 	}
 
+	for _, v := range a.stopFlows {
+		v.flow.applyDefaults(appliedTracker)
+	}
+
 	for _, v := range a.components {
 		v.applyDefaults(appliedTracker)
 	}
@@ -208,6 +212,11 @@ func (a *AppBuilder) validate() *validationResult {
 	for _, v := range a.flows {
 		inProg := util.NewSet[string]()
 		r.combine(v.validate(hNames, inProg, complete))
+	}
+
+	for _, v := range a.stopFlows {
+		inProg := util.NewSet[string]()
+		r.combine(v.flow.validate(hNames, inProg, complete))
 	}
 
 	usedHandlers := util.NewSet[string]()
@@ -473,6 +482,10 @@ func (fb *flowBuilder) validate(handlerNames *util.Set[string], inProg *util.Set
 				r.combine(w.validate(handlerNames, inProg, complete))
 			}
 		}
+	}
+
+	if fb.continuingFlow != nil {
+		r.combine(fb.continuingFlow.validate(handlerNames, inProg, complete))
 	}
 
 	complete.Add(fb.name)

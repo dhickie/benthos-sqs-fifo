@@ -404,8 +404,12 @@ func TestFluentApi_CanCreateApp_WithFlowThatTriggersOtherFlow(t *testing.T) {
 		WithFlow(endFlow).
 		WithTrigger(tr)
 
+	component := Component("testComponent").
+		WithHandlers("reverseHandler", "itoaHandler")
+
 	app, err := App("app").
 		WithFlow(startFlow).
+		WithComponents(component).
 		Build()
 	if err != nil {
 		t.Fatal(err)

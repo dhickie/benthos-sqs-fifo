@@ -152,9 +152,9 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 		WithHandlers(
 			"sqsReceiveMessages",
 			"sqsDeleteMessage",
-			"nackSqsSetVisibility",
 			"refreshSqsSetVisibility",
 			"sqsResetVisibility",
+			"sqsResetGroupVisibility",
 		)
 	refresherComponent := flow.Component("refresher").
 		WithConcurrency(conf.MaxInFlightMessages).
@@ -168,10 +168,10 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 			"getMessageById",
 			"ackTrackerRemoveMessage",
 			"trackerAddAttempt",
-			"nackTrackerRemoveMessage",
 			"refreshTrackerGetAllMessages",
 			"trackerSetVisibility",
 			"stopTrackerGetAllMessages",
+			"trackerPurgeGroup",
 		)
 
 	// Define the app
