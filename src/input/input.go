@@ -4,6 +4,7 @@ import (
 	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/components"
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
+	"dhickie/benthos-sqs-fifo/src/input/internal/interfaces"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"errors"
 	"time"
@@ -28,7 +29,7 @@ type SqsFifoInput struct {
 	conf *models.InputConfig // The configuration for the input
 
 	tracker   *components.Tracker   // Tracks the state of any messages pulled by the input
-	sqsClient components.ISqsClient // Manages interaction with SQS
+	sqsClient *components.SqsClient // Manages interaction with SQS
 	refresher *components.Refresher // Manages refreshing message deadlines at an appropriate time
 
 	receiveTrigger *flow.ManualTrigger[struct{}]
@@ -43,9 +44,10 @@ type SqsFifoInput struct {
 }
 
 // NewSqsFifoInput returns a new input object, ready for connecting to SQS
-func NewSqsFifoInput(sqsClient components.ISqsClient, conf *models.InputConfig, logger *service.Logger) *SqsFifoInput {
+func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, logger *service.Logger) *SqsFifoInput {
 	// Build our component implementations
 	tracker := components.NewTracker(conf)
+	client := components.NewSqsClient(sqsClient, conf)
 	refresher := components.NewRefresher(conf.VisibilityTimeoutSeconds)
 
 	// Build the triggers
@@ -61,7 +63,7 @@ func NewSqsFifoInput(sqsClient components.ISqsClient, conf *models.InputConfig, 
 			flow.Handler[struct{}, *models.SqsMessage]("sqsReceiveMessages").
 				WithBatching(maxSqsBatchSize, time.Second).
 				WithRetryPeriod(time.Duration(0)). // We use long polling so retry immediately
-				WithHandleFunc(sqsClient.ReceiveMessages),
+				WithHandleFunc(client.ReceiveMessages),
 		).
 		WithHandler(
 			flow.EndHandler[*models.SqsMessage]("trackerAddMessage").
@@ -75,7 +77,7 @@ func NewSqsFifoInput(sqsClient components.ISqsClient, conf *models.InputConfig, 
 		).
 		WithHandler(
 			flow.Handler[[]*models.SqsMessage, struct{}]("sqsResetGroupVisibility").
-				WithHandleFunc(sqsClient.ResetGroupVisibility),
+				WithHandleFunc(client.ResetGroupVisibility),
 		).
 		WithFlow(receiveMsgsFlow)
 	ackFlow := flow.Flow[string]("ack").
@@ -88,7 +90,7 @@ func NewSqsFifoInput(sqsClient components.ISqsClient, conf *models.InputConfig, 
 				WithBatching(maxSqsBatchSize, time.Second).
 				WithMaxAttempts(3).
 				WithErrorFlow(purgeGroupFlow).
-				WithHandleFunc(sqsClient.DeleteMessages),
+				WithHandleFunc(client.DeleteMessages),
 		).
 		WithHandler(
 			flow.Handler[*models.SqsMessage, struct{}]("ackTrackerRemoveMessage").
@@ -117,7 +119,7 @@ func NewSqsFifoInput(sqsClient components.ISqsClient, conf *models.InputConfig, 
 				WithBatching(maxSqsBatchSize, time.Second).
 				WithMaxAttempts(3).
 				WithErrorFlow(purgeGroupFlow).
-				WithHandleFunc(sqsClient.SetMessageVisibility),
+				WithHandleFunc(client.SetMessageVisibility),
 		).
 		WithHandler(
 			flow.EndHandler[*models.SqsMessage]("trackerSetVisibility").
@@ -133,7 +135,7 @@ func NewSqsFifoInput(sqsClient components.ISqsClient, conf *models.InputConfig, 
 			flow.EndHandler[*models.SqsMessage]("sqsResetVisibility").
 				WithMaxAttempts(1).
 				WithBatching(maxSqsBatchSize, time.Duration(100)*time.Millisecond).
-				WithHandleFunc(sqsClient.ResetMessageVisibility),
+				WithHandleFunc(client.ResetMessageVisibility),
 		)
 
 	// Define components
@@ -178,7 +180,7 @@ func NewSqsFifoInput(sqsClient components.ISqsClient, conf *models.InputConfig, 
 
 		tracker:   tracker,
 		refresher: refresher,
-		sqsClient: sqsClient,
+		sqsClient: client,
 
 		receiveTrigger: receiveTrigger,
 		ackTrigger:     ackTrigger,

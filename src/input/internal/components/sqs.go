@@ -3,6 +3,7 @@ package components
 import (
 	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
+	"dhickie/benthos-sqs-fifo/src/input/internal/interfaces"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"errors"
 	"slices"
@@ -15,36 +16,12 @@ import (
 
 const maxWaitTime = 20
 
-type ISqsClient interface {
-	GetQueueVisibilityTimeout(ctx context.Context) (int, error)
-	ReceiveMessages(
-		ctx context.Context,
-		hc flow.HandlerContext[struct{}, *models.SqsMessage],
-		msgs []*flow.Message[struct{}]) []*flow.HandlerResult[*models.SqsMessage]
-	DeleteMessages(
-		ctx context.Context,
-		hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
-		msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage]
-	SetMessageVisibility(
-		ctx context.Context,
-		hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
-		msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage]
-	ResetMessageVisibility(
-		ctx context.Context,
-		hc flow.EndHandlerContext[*models.SqsMessage],
-		msgs []*flow.Message[*models.SqsMessage]) []*flow.EndHandlerResult
-	ResetGroupVisibility(
-		ctx context.Context,
-		hc flow.HandlerContext[[]*models.SqsMessage, struct{}],
-		msg *flow.Message[[]*models.SqsMessage]) *flow.HandlerResult[struct{}]
-}
-
 type SqsClient struct {
-	client *sqs.Client
+	client interfaces.ISqsClient
 	conf   *models.InputConfig
 }
 
-func NewSqsClient(client *sqs.Client, conf *models.InputConfig) *SqsClient {
+func NewSqsClient(client interfaces.ISqsClient, conf *models.InputConfig) *SqsClient {
 	return &SqsClient{
 		client: client,
 		conf:   conf,
