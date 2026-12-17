@@ -7,8 +7,10 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/test"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/mocks"
 	"errors"
+	"strconv"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -204,27 +206,64 @@ func createInput(t *testing.T, confFunc func(*models.InputConfig), sqsFunc func(
 
 	var rCall *mock.Call
 	rCallback := func(args mock.Arguments) {
-		n := args.Int(1)
-		nextMsgs := test.CreateMessages(1, n)
-		rCall.ReturnArguments = mock.Arguments{nextMsgs, nil}
+		params := args.Get(1).(*sqs.ReceiveMessageInput)
+		n := params.MaxNumberOfMessages
+		nextMsgs := test.CreateRawMessages(1, int(n))
+		output := &sqs.ReceiveMessageOutput{
+			Messages: nextMsgs,
+		}
+		rCall.ReturnArguments = mock.Arguments{output, nil}
 	}
+
 	var dCall *mock.Call
 	dCallback := func(args mock.Arguments) {
-		msgs := args.Get(1).([]*models.SqsMessage)
-		res := test.BatchSuccessResult(msgs)
-		dCall.ReturnArguments = mock.Arguments{res, nil}
+		input := args.Get(1).(*sqs.DeleteMessageBatchInput)
+		n := len(input.Entries)
+
+		successful := make([]types.DeleteMessageBatchResultEntry, 0, n)
+		for _, v := range input.Entries {
+			result := types.DeleteMessageBatchResultEntry{
+				Id: v.Id,
+			}
+			successful = append(successful, result)
+		}
+		output := &sqs.DeleteMessageBatchOutput{
+			Successful: successful,
+			Failed:     make([]types.BatchResultErrorEntry, 0),
+		}
+
+		dCall.ReturnArguments = mock.Arguments{output, nil}
 	}
+
 	var vCall *mock.Call
 	vCallback := func(args mock.Arguments) {
-		msgs := args.Get(2).([]*models.SqsMessage)
-		res := test.BatchSuccessResult(msgs)
-		vCall.ReturnArguments = mock.Arguments{res, nil}
+		input := args.Get(1).(*sqs.ChangeMessageVisibilityBatchInput)
+		n := len(input.Entries)
+
+		successful := make([]types.ChangeMessageVisibilityBatchResultEntry, 0, n)
+		for _, v := range input.Entries {
+			result := types.ChangeMessageVisibilityBatchResultEntry{
+				Id: v.Id,
+			}
+			successful = append(successful, result)
+		}
+		output := &sqs.ChangeMessageVisibilityBatchOutput{
+			Successful: successful,
+			Failed:     make([]types.BatchResultErrorEntry, 0),
+		}
+
+		vCall.ReturnArguments = mock.Arguments{output, nil}
 	}
+	getQueueAttributesResult := &sqs.GetQueueAttributesOutput{
+		Attributes: make(map[string]string),
+	}
+	getQueueAttributesResult.Attributes[string(types.QueueAttributeNameVisibilityTimeout)] = strconv.Itoa(30)
+
 	client := new(mocks.MockSqsClient)
-	rCall = client.On("ReceiveMessages", mock.Anything, mock.Anything).Run(rCallback).Return(nil, nil)
-	dCall = client.On("DeleteMessages", mock.Anything, mock.Anything).Run(dCallback).Return(nil, nil)
-	vCall = client.On("SetMessageVisibility", mock.Anything, mock.Anything, mock.Anything).Run(vCallback).Return(nil, nil)
-	client.On("GetQueueVisibilityTimeout", mock.Anything).Return(30, nil)
+	rCall = client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Run(rCallback).Return(nil, nil)
+	dCall = client.On("DeleteMessageBatch", mock.Anything, mock.Anything, mock.Anything).Run(dCallback).Return(nil, nil)
+	vCall = client.On("ChangeMessageVisibilityBatch", mock.Anything, mock.Anything, mock.Anything).Run(vCallback).Return(nil, nil)
+	client.On("GetQueueAttributes", mock.Anything, mock.Anything, mock.Anything).Return(getQueueAttributesResult, nil)
 
 	if sqsFunc != nil {
 		sqsFunc(client)

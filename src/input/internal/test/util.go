@@ -26,16 +26,30 @@ func CreateMessages(nGroups, nMsgs int) []*models.SqsMessage {
 		for j := range nGroups {
 			gId := gIds[j]
 			receiptHandle := uuid.New().String()
-			rawMsg := types.Message{
-				Attributes: map[string]string{
-					"MessageGroupId": gId,
-				},
-				Body:          &msgId,
-				MessageId:     &msgId,
-				ReceiptHandle: &receiptHandle,
-			}
+			rawMsg := createRawMessage(msgId, gId, receiptHandle)
 			msg := models.NewSqsMessage(rawMsg, 2)
 			msgs = append(msgs, msg)
+		}
+	}
+
+	return msgs
+}
+
+func CreateRawMessages(nGroups, nMsgs int) []types.Message {
+	var msgs []types.Message
+	gIds := make([]string, 0, nGroups)
+	for range nGroups {
+		gIds = append(gIds, uuid.New().String())
+	}
+
+	for range nMsgs {
+		msgId := uuid.NewV4().String()
+
+		for j := range nGroups {
+			gId := gIds[j]
+			receiptHandle := uuid.New().String()
+			rawMsg := createRawMessage(msgId, gId, receiptHandle)
+			msgs = append(msgs, rawMsg)
 		}
 	}
 
@@ -102,4 +116,15 @@ func CreateMessagesWithDeadline(nGroups, nMsgs, deadlineSeconds int) []*models.S
 	})
 
 	return msgs
+}
+
+func createRawMessage(msgId, groupId, receiptHandle string) types.Message {
+	return types.Message{
+		Attributes: map[string]string{
+			"MessageGroupId": groupId,
+		},
+		Body:          &msgId,
+		MessageId:     &msgId,
+		ReceiptHandle: &receiptHandle,
+	}
 }

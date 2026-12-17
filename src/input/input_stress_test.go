@@ -12,6 +12,8 @@ import (
 
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -25,7 +27,7 @@ const (
 	MaxSqsLatencyMs  = 100
 )
 
-var testData []*models.SqsMessage
+var testData []types.Message
 var nextMessageIndex int = 0
 var rng = test.NewRng(RandSeed)
 
@@ -66,11 +68,11 @@ func TestInput_UnderHighLoad(t *testing.T) {
 }
 
 func generateStressTestData() {
-	testData = make([]*models.SqsMessage, 0, NumMessages)
-	groups := make([][]*models.SqsMessage, ConcurrentGroups)
+	testData = make([]types.Message, 0, NumMessages)
+	groups := make([][]types.Message, ConcurrentGroups)
 	for i := range groups {
 		nMsgs := rng.RandRange(MinPerGroup, MaxPerGroup)
-		groups[i] = test.CreateMessages(1, nMsgs)
+		groups[i] = test.CreateRawMessages(1, nMsgs)
 	}
 
 	nextGroup := 0
@@ -83,7 +85,7 @@ func generateStressTestData() {
 
 		if len(groups[nextGroup]) == 1 {
 			nMsgs := rng.RandRange(MinPerGroup, MaxPerGroup)
-			groups[nextGroup] = test.CreateMessages(1, nMsgs)
+			groups[nextGroup] = test.CreateRawMessages(1, nMsgs)
 		} else {
 			groups[nextGroup] = groups[nextGroup][1:]
 		}
@@ -110,41 +112,79 @@ func createStressTestInput() *SqsFifoInput {
 
 	var rCall *mock.Call
 	rCallback := func(args mock.Arguments) {
-		n := args.Int(1)
+		params := args.Get(1).(*sqs.ReceiveMessageInput)
+		n := int(params.MaxNumberOfMessages)
 		remaining := len(testData) - nextMessageIndex
 		if n > remaining {
 			n = remaining
 		}
 		nextMsgs := testData[nextMessageIndex : nextMessageIndex+n]
 		nextMessageIndex += n
-		rCall.ReturnArguments = mock.Arguments{nextMsgs, nil}
+		output := &sqs.ReceiveMessageOutput{
+			Messages: nextMsgs,
+		}
+		rCall.ReturnArguments = mock.Arguments{output, nil}
 
 		latency := rng.RandRange(MinSqsLatencyMs, MaxSqsLatencyMs)
 		rCall.After(time.Duration(latency) * time.Millisecond)
 	}
+
 	var dCall *mock.Call
 	dCallback := func(args mock.Arguments) {
-		msgs := args.Get(1).([]*models.SqsMessage)
-		res := test.BatchSuccessResult(msgs)
-		dCall.ReturnArguments = mock.Arguments{res, nil}
+		input := args.Get(1).(*sqs.DeleteMessageBatchInput)
+		n := len(input.Entries)
+
+		successful := make([]types.DeleteMessageBatchResultEntry, 0, n)
+		for _, v := range input.Entries {
+			result := types.DeleteMessageBatchResultEntry{
+				Id: v.Id,
+			}
+			successful = append(successful, result)
+		}
+		output := &sqs.DeleteMessageBatchOutput{
+			Successful: successful,
+			Failed:     make([]types.BatchResultErrorEntry, 0),
+		}
+
+		dCall.ReturnArguments = mock.Arguments{output, nil}
 
 		latency := rng.RandRange(MinSqsLatencyMs, MaxSqsLatencyMs)
 		dCall.After(time.Duration(latency) * time.Millisecond)
 	}
+
 	var vCall *mock.Call
 	vCallback := func(args mock.Arguments) {
-		msgs := args.Get(2).([]*models.SqsMessage)
-		res := test.BatchSuccessResult(msgs)
-		vCall.ReturnArguments = mock.Arguments{res, nil}
+		input := args.Get(1).(*sqs.ChangeMessageVisibilityBatchInput)
+		n := len(input.Entries)
+
+		successful := make([]types.ChangeMessageVisibilityBatchResultEntry, 0, n)
+		for _, v := range input.Entries {
+			result := types.ChangeMessageVisibilityBatchResultEntry{
+				Id: v.Id,
+			}
+			successful = append(successful, result)
+		}
+		output := &sqs.ChangeMessageVisibilityBatchOutput{
+			Successful: successful,
+			Failed:     make([]types.BatchResultErrorEntry, 0),
+		}
+
+		vCall.ReturnArguments = mock.Arguments{output, nil}
 
 		latency := rng.RandRange(MinSqsLatencyMs, MaxSqsLatencyMs)
 		vCall.After(time.Duration(latency) * time.Millisecond)
 	}
+
+	getQueueAttributesResult := &sqs.GetQueueAttributesOutput{
+		Attributes: make(map[string]string),
+	}
+	getQueueAttributesResult.Attributes[string(types.QueueAttributeNameVisibilityTimeout)] = strconv.Itoa(30)
+
 	client := new(mocks.MockSqsClient)
-	rCall = client.On("ReceiveMessages", mock.Anything, mock.Anything).Run(rCallback).Return(nil, nil)
-	dCall = client.On("DeleteMessages", mock.Anything, mock.Anything).Run(dCallback).Return(nil, nil)
-	vCall = client.On("SetMessageVisibility", mock.Anything, mock.Anything, mock.Anything).Run(vCallback).Return(nil, nil)
-	client.On("GetQueueVisibilityTimeout", mock.Anything).Return(30, nil)
+	rCall = client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Run(rCallback).Return(nil, nil)
+	dCall = client.On("DeleteMessageBatch", mock.Anything, mock.Anything, mock.Anything).Run(dCallback).Return(nil, nil)
+	vCall = client.On("ChangeMessageVisibilityBatch", mock.Anything, mock.Anything, mock.Anything).Run(vCallback).Return(nil, nil)
+	client.On("GetQueueAttributes", mock.Anything, mock.Anything, mock.Anything).Return(getQueueAttributesResult, nil)
 
 	return NewSqsFifoInput(client, config, nil)
 }
