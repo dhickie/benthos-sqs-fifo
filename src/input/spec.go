@@ -2,10 +2,10 @@ package sqs_fifo
 
 import (
 	"context"
-	"dhickie/benthos-sqs-fifo/src/input/internal/aws"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/redpanda-data/benthos/v4/public/service"
 )
 
@@ -141,7 +141,7 @@ func init() {
 				return nil
 			})
 
-			sqsClient := aws.NewSqsClient(iConf, &aConf)
+			sqsClient := sqs.NewFromConfig(aConf)
 			return NewSqsFifoInput(sqsClient, iConf, mgr.Logger()), nil
 		})
 }

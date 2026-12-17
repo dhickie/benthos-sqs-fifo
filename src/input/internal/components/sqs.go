@@ -5,6 +5,7 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -23,6 +24,29 @@ func NewSqsClient(client *sqs.Client, conf *models.InputConfig) *SqsClient {
 		client: client,
 		conf:   conf,
 	}
+}
+
+// GetQueueVisibilityTimeout gets the infrastructure configured visibility timeout for the configured queue
+func (c *SqsClient) GetQueueVisibilityTimeout(ctx context.Context) (int, error) {
+	req := sqs.GetQueueAttributesInput{
+		QueueUrl: &c.conf.QueueUrl,
+		AttributeNames: []types.QueueAttributeName{
+			types.QueueAttributeNameVisibilityTimeout,
+		},
+	}
+
+	res, err := c.client.GetQueueAttributes(ctx, &req)
+	if err != nil {
+		return 0, err
+	}
+
+	attr := res.Attributes[string(types.QueueAttributeNameVisibilityTimeout)]
+	i, err := strconv.ParseInt(attr, 10, 32)
+	if err != nil {
+		return 0, err
+	}
+
+	return int(i), nil
 }
 
 func (c *SqsClient) ReceiveMessages(

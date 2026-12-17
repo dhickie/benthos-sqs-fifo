@@ -5,7 +5,7 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/components"
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
-	"dhickie/benthos-sqs-fifo/src/input/internal/util"
+	"errors"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -26,11 +26,21 @@ const (
 
 // SqsFifoInput is the top level object that interacts with the Connect SDK.
 type SqsFifoInput struct {
-	conf      *models.InputConfig   // The configuration for the input
-	app       *flow.AppBuilder      // The app builder from the flow framework
+	conf *models.InputConfig // The configuration for the input
+
 	tracker   *components.Tracker   // Tracks the state of any messages pulled by the input
 	sqsClient *components.SqsClient // Manages interaction with SQS
 	refresher *components.Refresher // Manages refreshing message deadlines at an appropriate time
+
+	receiveTrigger *flow.ManualTrigger[struct{}]
+	ackTrigger     *flow.ManualTrigger[string]
+	nackTrigger    *flow.ManualTrigger[string]
+	refreshTrigger *flow.TimerTrigger[struct{}]
+
+	appBuilder *flow.AppBuilder
+	app        *flow.BuiltApp
+
+	logger *service.Logger
 }
 
 // NewSqsFifoInput returns a new input object, ready for connecting to SQS
@@ -47,10 +57,8 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 	refreshTrigger := flow.NewTimerTrigger(time.Second, struct{}{})
 
 	// Define the flows
-	// TODO - Figure out what to do with re-used handlers
 	// TODO - check retry policies
 	// TODO - check error flows
-	// TODO - add components
 	// TODO - configure logger
 	receiveMsgsFlow := flow.Flow[struct{}]("receiveMessages").
 		WithHandler(
@@ -75,7 +83,7 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 				WithHandleFunc(client.DeleteMessages),
 		).
 		WithHandler(
-			flow.Handler[*models.SqsMessage, struct{}]("trackerRemoveMessage").
+			flow.Handler[*models.SqsMessage, struct{}]("ackTrackerRemoveMessage").
 				WithHandleFunc(tracker.RemoveMessage),
 		).
 		WithFlow(receiveMsgsFlow).
@@ -86,19 +94,19 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 				WithHandleFunc(tracker.AddProcessAttempt),
 		).
 		WithHandler(
-			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("sqsSetVisibility").
+			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("nackSqsSetVisibility").
 				WithBatching(maxSqsBatchSize, time.Second).
 				WithHandleFunc(client.SetMessageVisibility),
 		).
 		WithHandler(
-			flow.Handler[*models.SqsMessage, struct{}]("trackerRemoveMessage").
+			flow.Handler[*models.SqsMessage, struct{}]("nackTrackerRemoveMessage").
 				WithHandleFunc(tracker.RemoveMessage),
 		).
 		WithFlow(receiveMsgsFlow).
 		WithTrigger(nackTrigger)
 	refreshFlow := flow.Flow[struct{}]("refreshDeadlines").
 		WithHandler(
-			flow.Handler[struct{}, *models.SqsMessage]("trackerGetAllMessages").
+			flow.Handler[struct{}, *models.SqsMessage]("refreshTrackerGetAllMessages").
 				WithHandleFunc(tracker.GetAllMessages),
 		).
 		WithHandler(
@@ -106,7 +114,7 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 				WithHandleFunc(refresher.CheckDeadline),
 		).
 		WithHandler(
-			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("sqsSetVisibility").
+			flow.Handler[*models.VisibilityRequest, *models.SqsMessage]("refreshSqsSetVisibility").
 				WithBatching(maxSqsBatchSize, time.Second).
 				WithHandleFunc(client.SetMessageVisibility),
 		).
@@ -117,14 +125,43 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 		WithTrigger(refreshTrigger)
 	stopFlow := flow.Flow[struct{}]("resetVisibilityTimeouts").
 		WithHandler(
-			flow.Handler[struct{}, *models.SqsMessage]("trackerGetAllMessages").
+			flow.Handler[struct{}, *models.SqsMessage]("stopTrackerGetAllMessages").
 				WithHandleFunc(tracker.GetAllMessages),
 		).
 		WithHandler(
-			flow.EndHandler[*models.SqsMessage]("sqsSetVisibility").
+			flow.EndHandler[*models.SqsMessage]("sqsResetVisibility").
 				WithMaxAttempts(1).
 				WithBatching(maxSqsBatchSize, time.Duration(100)*time.Millisecond).
 				WithHandleFunc(client.ResetMessageVisibility),
+		)
+
+	// Define components
+	maxSqsConcurrency := (conf.MaxInFlightMessages / maxSqsBatchSize) + 1
+	sqsComponent := flow.Component("sqsClient").
+		WithConcurrency(maxSqsConcurrency).
+		WithHandlers(
+			"sqsReceiveMessages",
+			"sqsDeleteMessage",
+			"nackSqsSetVisibility",
+			"refreshSqsSetVisibility",
+			"sqsResetVisibility",
+		)
+	refresherComponent := flow.Component("refresher").
+		WithConcurrency(conf.MaxInFlightMessages).
+		WithHandlers(
+			"refresherCheckDeadline",
+		)
+	trackerComponent := flow.Component("tracker").
+		WithConcurrency(1).
+		WithHandlers(
+			"trackerAddMessage",
+			"getMessageById",
+			"ackTrackerRemoveMessage",
+			"trackerAddAttempt",
+			"nackTrackerRemoveMessage",
+			"refreshTrackerGetAllMessages",
+			"trackerSetVisibility",
+			"stopTrackerGetAllMessages",
 		)
 
 	// Define the app
@@ -132,21 +169,30 @@ func NewSqsFifoInput(sqsClient *sqs.Client, conf *models.InputConfig, logger *se
 		WithFlow(ackFlow).
 		WithFlow(nackFlow).
 		WithFlow(refreshFlow).
-		WithStopFlow(struct{}{}, stopFlow)
+		WithStopFlow(struct{}{}, stopFlow).
+		WithComponents(sqsComponent, refresherComponent, trackerComponent)
 
 	return &SqsFifoInput{
-		conf:     conf,
-		reader:   reader,
-		ackChan:  make(chan *string),
-		nackChan: make(chan *string),
-		lt:       lt,
-		logger:   logger,
+		conf: conf,
+
+		tracker:   tracker,
+		refresher: refresher,
+		sqsClient: client,
+
+		receiveTrigger: receiveTrigger,
+		ackTrigger:     ackTrigger,
+		nackTrigger:    nackTrigger,
+		refreshTrigger: refreshTrigger,
+
+		appBuilder: app,
+
+		logger: logger,
 	}
 }
 
 // ConnectionTest tests that the input can reach the target queue successfully by running a health check
 func (i *SqsFifoInput) ConnectionTest(ctx context.Context) service.ConnectionTestResults {
-	tOut, err := i.reader.GetQueueVisibilityTimeout(ctx)
+	tOut, err := i.sqsClient.GetQueueVisibilityTimeout(ctx)
 	if err != nil {
 		return service.ConnectionTestFailed(err).AsList()
 	}
@@ -157,11 +203,11 @@ func (i *SqsFifoInput) ConnectionTest(ctx context.Context) service.ConnectionTes
 	return service.ConnectionTestSucceeded().AsList()
 }
 
-// Connect starts the input by starting the reading and ack/nack callback loop
+// Connect starts the input by building the app and seeding the initial requests for messages
 func (i *SqsFifoInput) Connect(ctx context.Context) error {
 	// Get the visibility timeout for the queue if we haven't got it already
 	if i.conf.VisibilityTimeoutSeconds == 0 {
-		tOut, err := i.reader.GetQueueVisibilityTimeout(ctx)
+		tOut, err := i.sqsClient.GetQueueVisibilityTimeout(ctx)
 		if err != nil {
 			return err
 		}
@@ -169,13 +215,17 @@ func (i *SqsFifoInput) Connect(ctx context.Context) error {
 		i.conf.VisibilityTimeoutSeconds = tOut
 	}
 
-	i.reader.RegisterLoops()
+	if app, err := i.appBuilder.Build(); err != nil {
+		return err
+	} else {
+		i.app = app
+	}
 
-	i.lt.Register(i.callbackLoop)
-	i.logger.Debug("Ack callback loop registered")
+	i.logger.Debug("Input flows built")
 
-	i.lt.Start()
-	i.logger.Debug("Loops started")
+	triggers := make([]struct{}, i.conf.MaxInFlightMessages)
+	i.receiveTrigger.Trigger(ctx, triggers...)
+	i.logger.Debug("Initial receive requests seeded")
 
 	return nil
 }
@@ -183,29 +233,22 @@ func (i *SqsFifoInput) Connect(ctx context.Context) error {
 // Read gets the next message to be processed by the pipeline, and a callback function to call once it has been
 // fully processed
 func (i *SqsFifoInput) Read(ctx context.Context) (*service.Message, service.AckFunc, error) {
-	sqsMsg, err := i.reader.Next(ctx)
+	sqsMsg, err := i.tracker.GetNextMessage(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	i.logger.Infof("Retrieved message ID %v from input", *sqsMsg.Msg.MessageId)
+	i.logger.Debugf("Retrieved message ID %v from input", *sqsMsg.Msg.MessageId)
 
 	sMsg := service.NewMessage([]byte(*sqsMsg.Msg.Body))
 	addSQSMetadata(sMsg, sqsMsg)
 
+	msgId := *sqsMsg.Msg.MessageId
 	ackFunc := func(pCtx context.Context, err error) error {
 		if err != nil {
-			select {
-			case <-pCtx.Done():
-				return pCtx.Err()
-			case i.nackChan <- sqsMsg.Msg.MessageId:
-			}
+			i.nackTrigger.Trigger(pCtx, msgId)
 		} else {
-			select {
-			case <-pCtx.Done():
-				return pCtx.Err()
-			case i.ackChan <- sqsMsg.Msg.MessageId:
-			}
+			i.ackTrigger.Trigger(pCtx, msgId)
 		}
 
 		return nil
@@ -216,66 +259,11 @@ func (i *SqsFifoInput) Read(ctx context.Context) (*service.Message, service.AckF
 
 // Close closes the connection to the SQS queue, shutting down gracefully if possible
 func (i *SqsFifoInput) Close(ctx context.Context) error {
-	i.lt.Terminate()
-	i.logger.Debug("Received close call - beginning graceful termination")
-
-	if d, ok := ctx.Deadline(); ok {
-		// Give as long as we can to terminate gracefully
-		i.logger.Debugf("Termination deadline set as %v", d)
-
-		ttl := time.Until(d)
-		select {
-		case <-ctx.Done():
-			i.logger.Debug("Graceful termination cancelled before completion")
-			return ctx.Err()
-		case <-time.After(ttl - time.Second):
-			i.logger.Debug("Termination deadline expired - issuing kill order")
-			i.lt.Kill()
-		case <-i.lt.Stopped():
-			i.logger.Debug("Graceful termination completed successfully")
-			return nil
-		}
-
-		select {
-		case <-ctx.Done():
-			i.logger.Debug("Hard termination cancelled before completion")
-			return ctx.Err()
-		case <-i.lt.Stopped():
-			i.logger.Debug("Hard termination completed successfully")
-			return nil
-		}
+	if graceful := i.app.Stop(ctx); !graceful {
+		return errors.New("Input was force stopped before in progress flows could complete")
 	}
 
-	// Just kill immediately
-	i.logger.Debug("No termination deadline set - issuing kill order")
-	i.lt.Kill()
-	select {
-	case <-ctx.Done():
-		i.logger.Debug("Hard termination cancelled before completion")
-		return ctx.Err()
-	case <-i.lt.Stopped():
-		i.logger.Debug("Hard termination completed successfully")
-		return nil
-	}
-}
-
-// Processes Acks and Nacks from the pipeline and hands them over to their respective processing loops
-func (i *SqsFifoInput) callbackLoop(ltHandle util.ILifetimeHandle) {
-loop:
-	for {
-		select {
-		case mId := <-i.ackChan:
-			i.logger.Infof("Input received Ack for message ID %v", *mId)
-			i.reader.Ack(mId)
-		case mId := <-i.nackChan:
-			i.logger.Infof("Input received Nack for message ID %v", *mId)
-			i.reader.Nack(mId)
-		case <-ltHandle.Terminated():
-			break loop
-		case <-ltHandle.Killed():
-			break loop
-		}
-	}
+	return nil
 }
 
 // Adds SQS metadata to the outgoing Connect message for later parts of the pipeline
