@@ -97,7 +97,7 @@ func TestComponents_CanHaveNoOutput(t *testing.T) {
 	// Arrange
 	in := 1
 	doneChan := make(chan struct{}, 1)
-	_, inP := createZeroOutputComponent(t.Context(), func(ctx context.Context, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
+	_, inP := createZeroOutputComponent(t.Context(), func(_ *Lifetime, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
 		doneChan <- struct{}{}
 		return nil
 	})
@@ -111,7 +111,7 @@ func TestComponent_CanHaveOptionalOutputs(t *testing.T) {
 	// Arrange
 	in := []any{1, 2}
 	expectedOut := "2"
-	_, inP, outP := createComponent(t.Context(), func(_ context.Context, c HandlerContext[int, string], in []*Message[int]) []*HandlerResult[string] {
+	_, inP, outP := createComponent(t.Context(), func(_ *Lifetime, c HandlerContext[int, string], in []*Message[int]) []*HandlerResult[string] {
 		results := make([]*HandlerResult[string], 0)
 		for _, v := range in {
 			if v.Value() == 2 {
@@ -137,7 +137,7 @@ func TestComponent_CanHaveMultipleOutputs(t *testing.T) {
 	in := []any{1, 2}
 	expectedOut1 := "1"
 	expectedOut2 := "2"
-	f := func(_ context.Context, c SplitHandlerContext[int], in []*Message[int]) []*SplitHandlerResult {
+	f := func(_ *Lifetime, c SplitHandlerContext[int], in []*Message[int]) []*SplitHandlerResult {
 		out := make([]*SplitHandlerResult, len(in))
 		for i, v := range in {
 			if v.Value() == 1 {
@@ -181,7 +181,7 @@ func TestComponent_Stops_WhenContextIsCancelled(t *testing.T) {
 func TestComponent_SendsToErrorPipe_AfterFailure(t *testing.T) {
 	// Arrange
 	input := []any{123}
-	f := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	f := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
 	_, inP, _, errorP := createErrorComponent(t.Context(), f, 1, 1)
@@ -201,7 +201,7 @@ func TestComponent_RetriesHandler_UpToMaxAttempts(t *testing.T) {
 	input := []any{123}
 	attempts := 0
 	maxAttempts := 2
-	f := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	f := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		attempts++
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
@@ -220,7 +220,7 @@ func TestComponent_IgnoresErrors_IfNoErrorPipeIsDefined(t *testing.T) {
 	input := []any{123}
 	attempts := 0
 	maxAttempts := 2
-	f := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	f := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		attempts++
 		return []*HandlerResult[string]{c.Error(i[0], errors.New("test error"))}
 	}
@@ -242,7 +242,7 @@ func TestComponent_OnlyRetriesFailedMessagesFromBatch(t *testing.T) {
 	attempts2 := 0
 	maxAttempts := 2
 	expectedOut := []string{"1", "2"}
-	f := func(_ context.Context, c HandlerContext[int, string], in []*Message[int]) []*HandlerResult[string] {
+	f := func(_ *Lifetime, c HandlerContext[int, string], in []*Message[int]) []*HandlerResult[string] {
 		result := make([]*HandlerResult[string], len(in))
 		for i, v := range in {
 			if v.Value() == 1 {
@@ -276,7 +276,7 @@ func TestComponent_OnlyRetriesFailedMessagesFromBatch(t *testing.T) {
 	}
 }
 
-func itoaBatch(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+func itoaBatch(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 	o := make([]*HandlerResult[string], len(i))
 	for i, v := range i {
 		o[i] = c.Success(v, strconv.Itoa(v.Value()))
@@ -284,7 +284,7 @@ func itoaBatch(_ context.Context, c HandlerContext[int, string], i []*Message[in
 	return o
 }
 
-func reverseBatch(_ context.Context, c HandlerContext[string, string], str []*Message[string]) []*HandlerResult[string] {
+func reverseBatch(_ *Lifetime, c HandlerContext[string, string], str []*Message[string]) []*HandlerResult[string] {
 	o := make([]*HandlerResult[string], len(str))
 	for i, v := range str {
 		r := []rune(v.Value())
@@ -298,39 +298,42 @@ func reverseBatch(_ context.Context, c HandlerContext[string, string], str []*Me
 }
 
 func createComponent(ctx context.Context, handleFunc batchHandleFunc[int, string]) (*component, *pipe, *pipe) {
+	lifetime := newLifetime(ctx)
 	bp := newBatchPolicy(5, time.Second)
 	wg := &sync.WaitGroup{}
-	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
-	outP := newPipe(ctx, wg, "output", bp, l, "", []string{""})
+	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
+	outP := newPipe(lifetime, wg, "output", bp, l, "", []string{""})
 	handler := newBatchHandler("", handleFunc)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"": outP}, nil)
 	appWg := util.NewContextWaitGroup()
 
-	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP
+	return newComponent(lifetime, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP
 }
 
 func createComponentChain(ctx context.Context, f1 batchHandleFunc[int, string], f2 batchHandleFunc[string, string]) ([]*component, *pipe, *pipe) {
+	lifetime := newLifetime(ctx)
 	wg := &sync.WaitGroup{}
-	p1 := newPipe(ctx, wg, "input", bp, l, "", []string{""})
-	p2 := newPipe(ctx, wg, "intermediate", bp, l, "", []string{""})
-	p3 := newPipe(ctx, wg, "output", bp, l, "", []string{""})
+	p1 := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
+	p2 := newPipe(lifetime, wg, "intermediate", bp, l, "", []string{""})
+	p3 := newPipe(lifetime, wg, "output", bp, l, "", []string{""})
 	handler1 := newBatchHandler("", f1)
 	handler2 := newBatchHandler("", f2)
 	couplings1 := []*handlerCoupling{newHandlerCoupling(handler1, p1, map[string]*pipe{"": p2}, nil)}
 	couplings2 := []*handlerCoupling{newHandlerCoupling(handler2, p2, map[string]*pipe{"": p3}, nil)}
 	appWg := util.NewContextWaitGroup()
-	c1 := newComponent(ctx, wg, l, appWg, couplings1, 1)
-	c2 := newComponent(ctx, wg, l, appWg, couplings2, 1)
+	c1 := newComponent(lifetime, wg, l, appWg, couplings1, 1)
+	c2 := newComponent(lifetime, wg, l, appWg, couplings2, 1)
 
 	return []*component{c1, c2}, p1, p3
 }
 
 func createMultiHandlerComponent(ctx context.Context, f1 batchHandleFunc[int, string], f2 batchHandleFunc[string, string]) (*component, []*pipe, []*pipe) {
+	lifetime := newLifetime(ctx)
 	wg := &sync.WaitGroup{}
-	inP1 := newPipe(ctx, wg, "input1", bp, l, "", []string{""})
-	inP2 := newPipe(ctx, wg, "input2", bp, l, "", []string{""})
-	outP1 := newPipe(ctx, wg, "output1", bp, l, "", []string{""})
-	outP2 := newPipe(ctx, wg, "output2", bp, l, "", []string{""})
+	inP1 := newPipe(lifetime, wg, "input1", bp, l, "", []string{""})
+	inP2 := newPipe(lifetime, wg, "input2", bp, l, "", []string{""})
+	outP1 := newPipe(lifetime, wg, "output1", bp, l, "", []string{""})
+	outP2 := newPipe(lifetime, wg, "output2", bp, l, "", []string{""})
 	handler1 := newBatchHandler("", f1)
 	handler2 := newBatchHandler("", f2)
 	couplings := []*handlerCoupling{
@@ -338,53 +341,57 @@ func createMultiHandlerComponent(ctx context.Context, f1 batchHandleFunc[int, st
 		newHandlerCoupling(handler2, inP2, map[string]*pipe{"": outP2}, nil),
 	}
 	appWg := util.NewContextWaitGroup()
-	c := newComponent(ctx, wg, l, appWg, couplings, 1)
+	c := newComponent(lifetime, wg, l, appWg, couplings, 1)
 	return c, []*pipe{inP1, inP2}, []*pipe{outP1, outP2}
 }
 
 func createErrorComponent(ctx context.Context, f batchHandleFunc[int, string], maxAttempts int, batchSize int) (*component, *pipe, *pipe, *pipe) {
+	lifetime := newLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	bp := newBatchPolicy(batchSize, time.Minute)
-	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
-	outP := newPipe(ctx, wg, "output", bp, l, "", []string{""})
-	errorP := newPipe(ctx, wg, "error", bp, l, "", []string{""})
+	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
+	outP := newPipe(lifetime, wg, "output", bp, l, "", []string{""})
+	errorP := newPipe(lifetime, wg, "error", bp, l, "", []string{""})
 	retryPolicy := newRetryPolicy(errorP, maxAttempts, time.Microsecond)
 	handler := newBatchHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"": outP}, retryPolicy)
 	appWg := util.NewContextWaitGroup()
-	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP, errorP
+	return newComponent(lifetime, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP, errorP
 }
 
 func createErrorComponentWithNoErrorPipe(ctx context.Context, f batchHandleFunc[int, string], maxAttempts int) (*component, *pipe) {
+	lifetime := newLifetime(ctx)
 	wg := &sync.WaitGroup{}
-	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
-	outP := newPipe(ctx, wg, "output", bp, l, "", []string{""})
+	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
+	outP := newPipe(lifetime, wg, "output", bp, l, "", []string{""})
 	retryPolicy := newRetryPolicy(nil, maxAttempts, time.Microsecond)
 	handler := newBatchHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"": outP}, retryPolicy)
 	appWg := util.NewContextWaitGroup()
-	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP
+	return newComponent(lifetime, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP
 }
 
 func createZeroOutputComponent(ctx context.Context, f endHandleFunc[int]) (*component, *pipe) {
+	lifetime := newLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	bp := newBatchPolicy(5, time.Second)
-	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
+	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
 	handler := newEndHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, nil, nil)
 	appWg := util.NewContextWaitGroup()
 
-	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP
+	return newComponent(lifetime, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP
 }
 
 func createMultiOutputComponent(ctx context.Context, f batchSplitHandleFunc[int]) (*component, *pipe, *pipe, *pipe) {
+	lifetime := newLifetime(ctx)
 	wg := &sync.WaitGroup{}
-	inP := newPipe(ctx, wg, "input", bp, l, "", []string{""})
-	outP1 := newPipe(ctx, wg, "output1", bp, l, "", []string{""})
-	outP2 := newPipe(ctx, wg, "output2", bp, l, "", []string{""})
+	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
+	outP1 := newPipe(lifetime, wg, "output1", bp, l, "", []string{""})
+	outP2 := newPipe(lifetime, wg, "output2", bp, l, "", []string{""})
 	handler := newBatchSplitHandler("", f)
 	coupling := newHandlerCoupling(handler, inP, map[string]*pipe{"first": outP1, "second": outP2}, nil)
 	appWg := util.NewContextWaitGroup()
 
-	return newComponent(ctx, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP1, outP2
+	return newComponent(lifetime, wg, l, appWg, []*handlerCoupling{coupling}, 1), inP, outP1, outP2
 }

@@ -21,7 +21,7 @@ func TestFluentApi_CanCreateSimpleHandler(t *testing.T) {
 	in := buildHandlerMessages([]int{1})
 	expectedOut := "1"
 	n := uuid.New().String()
-	f := func(_ context.Context, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+	f := func(_ *Lifetime, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
 		return c.Success(i, strconv.Itoa(i.Value()))
 	}
 	h := Handler[int, string](n).
@@ -29,7 +29,7 @@ func TestFluentApi_CanCreateSimpleHandler(t *testing.T) {
 	built := h.build()
 
 	// Act
-	result := built.handle(t.Context(), hCtx, in)
+	result := built.handle(newLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Equal(t, n, h.name)
@@ -44,7 +44,7 @@ func TestFluentApi_CanCreateBatchHandler(t *testing.T) {
 	in := buildHandlerMessages([]int{1, 2, 3})
 	expectedOut := []string{"1", "2", "3"}
 	n := uuid.New().String()
-	f := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	f := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		results := make([]*HandlerResult[string], 0)
 		for _, v := range i {
 			results = append(results, c.Success(v, strconv.Itoa(v.Value())))
@@ -58,7 +58,7 @@ func TestFluentApi_CanCreateBatchHandler(t *testing.T) {
 	built := h.build()
 
 	// Act
-	result := built.handle(t.Context(), hCtx, in)
+	result := built.handle(newLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Equal(t, n, h.name)
@@ -142,7 +142,7 @@ func TestFluentApi_CanCreateApp_WithBatchedFlow(t *testing.T) {
 		WithHandler(
 			EndHandler[string](hName2).
 				WithBatching(3, time.Second).
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], in []*Message[string]) []*EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], in []*Message[string]) []*EndHandlerResult {
 					for i := range in {
 						actualOut[i] = reverse(in[i].Value())
 					}
@@ -186,7 +186,7 @@ func TestFluentApi_CanCreateApp_WithSimpleFlow(t *testing.T) {
 				).
 				WithHandler(
 					EndHandler[string]("handler2").
-						WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+						WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 							resultChan <- reverse(i.Value())
 							return nil
 						}),
@@ -220,13 +220,13 @@ func TestFluentApi_CanCreateApp_WithHandlerThatReturnsMultipleResults(t *testing
 			Flow[int]("myFlow").
 				WithHandler(
 					Handler[int, string]("handler1").
-						WithHandleFunc(func(_ context.Context, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+						WithHandleFunc(func(_ *Lifetime, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
 							return c.Success(i, strconv.Itoa(i.Value()), strconv.Itoa(i.Value()+1))
 						}),
 				).
 				WithHandler(
 					EndHandler[string]("handler2").
-						WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+						WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 							resultChan <- reverse(i.Value())
 							return nil
 						}),
@@ -279,7 +279,7 @@ func TestFluentApi_CanCreateApp_WhichRetriesFailures(t *testing.T) {
 					EndHandler[string](hName2).
 						WithMaxAttempts(2).
 						WithRetryPeriod(time.Microsecond).
-						WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+						WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 							mu.Lock()
 							defer mu.Unlock()
 
@@ -332,7 +332,7 @@ func TestFluentApi_CanCreateApp_WhichTriggersErrorFlow(t *testing.T) {
 		).
 		WithHandler(
 			EndHandler[string]("reverse").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 					mu.Lock()
 					defer mu.Unlock()
 
@@ -352,7 +352,7 @@ func TestFluentApi_CanCreateApp_WhichTriggersErrorFlow(t *testing.T) {
 						WithMaxAttempts(1).
 						WithRetryPeriod(time.Microsecond).
 						WithErrorFlow(errFlow).
-						WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
+						WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
 							return c.Error(i, errors.New("uh oh"))
 						}),
 				).
@@ -390,7 +390,7 @@ func TestFluentApi_CanCreateApp_WithFlowThatTriggersOtherFlow(t *testing.T) {
 	endFlow := Flow[string]("reverseFlow").
 		WithHandler(
 			EndHandler[string]("reverseHandler").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 					outputChan <- reverse(i.Value())
 					return nil
 				}),
@@ -442,7 +442,7 @@ func TestFluentApi_CanCreateApp_WithHandlersGroupedIntoComponents(t *testing.T) 
 		).
 		WithHandler(
 			EndHandler[string]("handler2").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 					f1Started <- struct{}{}
 					<-f1Wait
 					handler2Finish = time.Now()
@@ -459,7 +459,7 @@ func TestFluentApi_CanCreateApp_WithHandlersGroupedIntoComponents(t *testing.T) 
 		).
 		WithHandler(
 			EndHandler[string]("handler4").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 					handler4Finish = time.Now()
 					f2Finish <- struct{}{}
 					return nil
@@ -510,7 +510,7 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 	branch1 := Flow[int]("itoaBranch").
 		WithHandler(
 			EndHandler[int]("itoaHandler").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
 					itoaChan <- strconv.Itoa(m.Value())
 					return nil
 				},
@@ -519,7 +519,7 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 	branch2 := Flow[int]("addBranch").
 		WithHandler(
 			EndHandler[int]("addHandler").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
 					addChan <- m.Value() + 1
 					return nil
 				},
@@ -531,7 +531,7 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 			SplitHandler[int]("splitHandler").
 				WithFlow(branch1).
 				WithFlow(branch2).
-				WithHandleFunc(func(_ context.Context, c SplitHandlerContext[int], m *Message[int]) *SplitHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c SplitHandlerContext[int], m *Message[int]) *SplitHandlerResult {
 					results := make([]ResultValue, 0)
 					if m.Value() > 1 {
 						results = append(results, c.ResultValue(m.Value(), "itoaBranch"))
@@ -568,7 +568,7 @@ func TestFluentApi_CanCreateApp_WithInitialHandlerState(t *testing.T) {
 	flow := Flow[int]("flow1").
 		WithHandler(
 			Handler[int, string]("handler1").
-				WithHandleFunc(func(ctx context.Context, c HandlerContext[int, string], msg *Message[int]) *HandlerResult[string] {
+				WithHandleFunc(func(_ *Lifetime, c HandlerContext[int, string], msg *Message[int]) *HandlerResult[string] {
 					result := strconv.Itoa(msg.Value())
 					return c.Success(msg, result)
 				}),
@@ -576,7 +576,7 @@ func TestFluentApi_CanCreateApp_WithInitialHandlerState(t *testing.T) {
 		WithHandler(
 			EndHandler[string]("handler2").
 				WithInitialState("123").
-				WithHandleFunc(func(ctx context.Context, c EndHandlerContext[string], msg *Message[string]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], msg *Message[string]) *EndHandlerResult {
 					result = reverse(msg.Value())
 					finished <- struct{}{}
 					return nil
@@ -605,7 +605,7 @@ func TestFluentApi_AllowsTriggeringOfFlow_WhenItIsntAMainFlow(t *testing.T) {
 	endFlow := Flow[string]("reverseFlow").
 		WithHandler(
 			EndHandler[string]("reverseHandler").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
 					outputChan <- reverse(i.Value())
 					return nil
 				}),
@@ -812,7 +812,7 @@ func TestBuiltApp_WaitsForRunningHandlersToFinish_BeforeClosingApp(t *testing.T)
 	flow := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
 					startChan <- struct{}{}
 					<-continueChan
 					return nil
@@ -855,7 +855,7 @@ func TestBuiltApp_ForceCloses_WhenContextIsCancelled(t *testing.T) {
 	flow := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
 					startedChan <- struct{}{}
 					<-continueChan
 					return nil
@@ -892,7 +892,7 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 	flow1 := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
 					startedChan1 <- struct{}{}
 					<-continueChan1
 					return nil
@@ -903,7 +903,7 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 	flow2 := Flow[int]("flow2").
 		WithHandler(
 			EndHandler[int]("handler2").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
 					startedChan2 <- struct{}{}
 					<-continueChan2
 					return nil
@@ -955,7 +955,7 @@ func TestBuiltApp_RunsStopFlow_WhenStoppingApp(t *testing.T) {
 	flow := Flow[int]("stopFlow").
 		WithHandler(
 			EndHandler[int]("handler1").
-				WithHandleFunc(func(ctx context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
 					results = append(results, strconv.Itoa(msg.Value()))
 					return nil
 				}),
@@ -986,7 +986,7 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 	flow := Flow[int]("flow1").
 		WithHandler(
 			EndHandler[int]("handler1").
-				WithHandleFunc(func(_ context.Context, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
+				WithHandleFunc(func(_ *Lifetime, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
 					started <- struct{}{}
 					<-cont
 					return nil
@@ -1026,7 +1026,7 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 func TestTimerTrigger_TriggersFlowOnSchedule(t *testing.T) {
 	// Arrange
 	results := make([]string, 0)
-	handle := func(ctx context.Context, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
+	handle := func(_ *Lifetime, c EndHandlerContext[int], msg *Message[int]) *EndHandlerResult {
 		results = append(results, strconv.Itoa(msg.Value()))
 		return nil
 	}
@@ -1052,15 +1052,15 @@ func TestTimerTrigger_TriggersFlowOnSchedule(t *testing.T) {
 	assert.Greater(t, len(results), 50) // Free GHA runners are very slow, so we use a small number here
 }
 
-func NilHandler(_ context.Context, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
+func NilHandler(_ *Lifetime, c EndHandlerContext[int], m *Message[int]) *EndHandlerResult {
 	return nil
 }
 
-func itoa(_ context.Context, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+func itoa(_ *Lifetime, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
 	return c.Success(i, strconv.Itoa(i.Value()))
 }
 
-func batchItoa(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+func batchItoa(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 	results := make([]*HandlerResult[string], 0)
 	for _, v := range i {
 		results = append(results, c.Success(v, strconv.Itoa(v.Value())))
@@ -1078,7 +1078,7 @@ func reverse(i string) string {
 }
 
 func nullHandler[Tin any](name string) endHandleFunc[Tin] {
-	return func(_ context.Context, c EndHandlerContext[Tin], i *Message[Tin]) *EndHandlerResult {
+	return func(_ *Lifetime, c EndHandlerContext[Tin], i *Message[Tin]) *EndHandlerResult {
 		return nil
 	}
 }
