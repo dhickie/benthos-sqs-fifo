@@ -6,6 +6,7 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/interfaces"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
+	"dhickie/benthos-sqs-fifo/src/input/internal/util"
 	"errors"
 	"time"
 
@@ -45,12 +46,8 @@ type SqsFifoInput struct {
 
 // NewSqsFifoInput returns a new input object, ready for connecting to SQS
 func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, logger *service.Logger) *SqsFifoInput {
-	var maxAckBatchSize int
-	if conf.MaxPendingAcks > maxAckBatchSize || conf.MaxPendingAcks <= 0 {
-		maxAckBatchSize = maxSqsBatchSize
-	} else {
-		maxAckBatchSize = conf.MaxPendingAcks
-	}
+	maxAckBatchSize := util.BoundInt(conf.MaxPendingAcks, 1, maxSqsBatchSize)
+	maxReceiveBatchSize := util.BoundInt(conf.MaxInFlightMessages, 1, maxSqsBatchSize)
 
 	// Build our component implementations
 	tracker := components.NewTracker(conf)
@@ -65,10 +62,11 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 
 	// Define the flows
 	// TODO - configure logger
+	// TODO - put receiving in its own component
 	receiveMsgsFlow := flow.Flow[struct{}]("receiveMessages").
 		WithHandler(
 			flow.Handler[struct{}, *models.SqsMessage]("sqsReceiveMessages").
-				WithBatching(maxSqsBatchSize, time.Second).
+				WithBatching(maxReceiveBatchSize, time.Millisecond).
 				WithRetryPeriod(time.Duration(0)). // We use long polling so retry immediately
 				WithHandleFunc(client.ReceiveMessages),
 		).

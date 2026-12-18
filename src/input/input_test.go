@@ -62,6 +62,7 @@ func TestConnect_BuildsApp_AndStartsProcessingAcks(t *testing.T) {
 	// Arrange
 	setupConf := func(config *models.InputConfig) {
 		config.MaxPendingAcks = 1
+		config.MaxInFlightMessages = 2
 	}
 	msgs := test.CreateRawMessages(1, 2)
 	sqsOutput := &sqs.ReceiveMessageOutput{
@@ -148,6 +149,9 @@ func TestConnect_BuildsApp_AndStartsProcessingNacks(t *testing.T) {
 func TestNext_GetsMessagesWithExpectedMetadata(t *testing.T) {
 	// Arrange
 	msgs := test.CreateRawMessages(1, 1)
+	sqsOutput := &sqs.ReceiveMessageOutput{
+		Messages: msgs,
+	}
 	msgs[0].Attributes[attKeyReceiveCount] = "1"
 	testAttributeDataType := "string"
 	testAttributeName := "testAttribute"
@@ -162,8 +166,8 @@ func TestNext_GetsMessagesWithExpectedMetadata(t *testing.T) {
 	setupSqs := func(client *mocks.MockSqsClient) {
 		// Return two messages from the same group, so we can check that the first message has been acked
 		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(msgs, nil).Once()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return([]types.Message{}, nil)
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(sqsOutput, nil).Once()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(client.EmptyReceiveOutput(), nil)
 	}
 	input := createInput(t, nil, setupSqs)
 	defer input.Close(t.Context())

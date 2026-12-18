@@ -43,10 +43,13 @@ func (t *Tracker) AddMessage(
 	groupId := sqsMessage.GetGroupId()
 	if group, ok := t.groupsById[groupId]; ok {
 		group = append(group, sqsMessage)
-	} else {
-		group = make([]*models.SqsMessage, 0)
 		t.groupsById[groupId] = group
-		group = append(group, sqsMessage)
+		t.msgsById[*sqsMessage.Msg.MessageId] = sqsMessage
+	} else {
+		group := make([]*models.SqsMessage, 1)
+		group[0] = sqsMessage
+		t.groupsById[groupId] = group
+		t.msgsById[*sqsMessage.Msg.MessageId] = sqsMessage
 
 		// Since this group is new, make the first message available to the input
 		t.pendingChan <- sqsMessage
@@ -71,6 +74,7 @@ func (t *Tracker) RemoveMessage(
 		if len(group) > 0 {
 			// Make the next message available from this group if there is one
 			t.pendingChan <- group[0]
+			t.groupsById[groupId] = group
 		} else {
 			delete(t.groupsById, groupId)
 		}
