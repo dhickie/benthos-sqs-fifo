@@ -152,7 +152,7 @@ func TestFluentApi_CanCreateApp_WithBatchedFlow(t *testing.T) {
 				}),
 		).
 		WithTrigger(tr)
-	a, err := App(aName).
+	a, err := App(t.Context(), aName).
 		WithFlow(f).
 		Build()
 	if err != nil {
@@ -177,7 +177,7 @@ func TestFluentApi_CanCreateApp_WithSimpleFlow(t *testing.T) {
 	resultChan := make(chan string, 1)
 
 	tr := NewManualTrigger[int]()
-	a := App("myApp").
+	a := App(t.Context(), "myApp").
 		WithFlow(
 			Flow[int]("myFlow").
 				WithHandler(
@@ -215,7 +215,7 @@ func TestFluentApi_CanCreateApp_WithHandlerThatReturnsMultipleResults(t *testing
 	resultChan := make(chan string, 1)
 
 	tr := NewManualTrigger[int]()
-	a := App("myApp").
+	a := App(t.Context(), "myApp").
 		WithFlow(
 			Flow[int]("myFlow").
 				WithHandler(
@@ -268,7 +268,7 @@ func TestFluentApi_CanCreateApp_WhichRetriesFailures(t *testing.T) {
 	defer mu.Unlock()
 
 	tr := NewManualTrigger[int]()
-	a := App(aName).
+	a := App(t.Context(), aName).
 		WithFlow(
 			Flow[int](fName).
 				WithHandler(
@@ -344,7 +344,7 @@ func TestFluentApi_CanCreateApp_WhichTriggersErrorFlow(t *testing.T) {
 		WithTrigger(errTrigger)
 
 	mainTrigger := NewManualTrigger[int]()
-	a := App("testApp").
+	a := App(t.Context(), "testApp").
 		WithFlow(
 			Flow[int]("mainFlow").
 				WithHandler(
@@ -407,7 +407,7 @@ func TestFluentApi_CanCreateApp_WithFlowThatTriggersOtherFlow(t *testing.T) {
 	component := Component("testComponent").
 		WithHandlers("reverseHandler", "itoaHandler")
 
-	app, err := App("app").
+	app, err := App(t.Context(), "app").
 		WithFlow(startFlow).
 		WithComponents(component).
 		Build()
@@ -466,7 +466,7 @@ func TestFluentApi_CanCreateApp_WithHandlersGroupedIntoComponents(t *testing.T) 
 				}),
 		).
 		WithTrigger(tr2)
-	a, err := App("myApp").
+	a, err := App(t.Context(), "myApp").
 		WithFlow(f1).
 		WithFlow(f2).
 		WithComponents(
@@ -543,7 +543,7 @@ func TestFluentApi_CanCreateApp_WithSplitFlow(t *testing.T) {
 				}),
 		).
 		WithTrigger(tr)
-	app, err := App("splitApp").
+	app, err := App(t.Context(), "splitApp").
 		WithFlow(f).
 		Build()
 	if err != nil {
@@ -582,7 +582,7 @@ func TestFluentApi_CanCreateApp_WithInitialHandlerState(t *testing.T) {
 					return nil
 				}),
 		)
-	app := App("app").
+	app := App(t.Context(), "app").
 		WithFlow(flow)
 
 	// Act
@@ -619,7 +619,7 @@ func TestFluentApi_AllowsTriggeringOfFlow_WhenItIsntAMainFlow(t *testing.T) {
 		).
 		WithFlow(endFlow)
 
-	app, err := App("app").
+	app, err := App(t.Context(), "app").
 		WithFlow(startFlow).
 		Build()
 	require.NoError(t, err)
@@ -641,7 +641,7 @@ func TestFluentApi_ReturnsErrorIfTriggerHasNotStarted(t *testing.T) {
 
 func TestFluentApi_ReturnsError_IfAppContainsHandlersWithDuplicateNames(t *testing.T) {
 	// Arrange
-	builder := App("myApp").
+	builder := App(t.Context(), "myApp").
 		WithFlow(
 			Flow[int]("flow1").
 				WithHandler(
@@ -677,7 +677,7 @@ func TestFluentApi_ReturnsError_IfAppContainsCircularDependency(t *testing.T) {
 		WithErrorFlow(flow1).
 		WithHandleFunc(NilHandler)
 
-	builder := App("app").
+	builder := App(t.Context(), "app").
 		WithFlow(flow1)
 
 	// Act
@@ -690,7 +690,7 @@ func TestFluentApi_ReturnsError_IfAppContainsCircularDependency(t *testing.T) {
 
 func TestFluentApi_ReturnsError_IfAppContainsNoFlows(t *testing.T) {
 	// Arrange
-	builder := App("app")
+	builder := App(t.Context(), "app")
 
 	// Act
 	app, err := builder.Build()
@@ -703,7 +703,7 @@ func TestFluentApi_ReturnsError_IfAppContainsNoFlows(t *testing.T) {
 func TestFluentApi_ReturnsError_IfFlowContainsNoHandlers(t *testing.T) {
 	// Arrange
 	flow := Flow[int]("flow1")
-	builder := App("myApp").
+	builder := App(t.Context(), "myApp").
 		WithFlow(
 			(*FlowBuilder[int, NilType])(flow),
 		)
@@ -718,7 +718,7 @@ func TestFluentApi_ReturnsError_IfFlowContainsNoHandlers(t *testing.T) {
 
 func TestFluentApi_ReturnsError_IfHandlerHasNoName(t *testing.T) {
 	// Arrange
-	builder := App("myApp").
+	builder := App(t.Context(), "myApp").
 		WithFlow(
 			Flow[int]("flow1").
 				WithHandler(
@@ -737,7 +737,7 @@ func TestFluentApi_ReturnsError_IfHandlerHasNoName(t *testing.T) {
 
 func TestFluentApi_ReturnsError_IfComponentHasNonExistentHandler(t *testing.T) {
 	// Arrange
-	builder := App("myApp").
+	builder := App(t.Context(), "myApp").
 		WithFlow(
 			Flow[int]("flow1").
 				WithHandler(
@@ -760,7 +760,7 @@ func TestFluentApi_ReturnsError_IfComponentHasNonExistentHandler(t *testing.T) {
 
 func TestFluentApi_ReturnsError_IfComponentHasNoHandlers(t *testing.T) {
 	// Arrange
-	builder := App("myApp").
+	builder := App(t.Context(), "myApp").
 		WithFlow(
 			Flow[int]("flow1").
 				WithHandler(
@@ -782,7 +782,7 @@ func TestFluentApi_ReturnsError_IfComponentHasNoHandlers(t *testing.T) {
 
 func TestFluentApi_ReturnsError_IfHandlerIsPartOfMultipleComponents(t *testing.T) {
 	// Arrange
-	builder := App("myApp").
+	builder := App(t.Context(), "myApp").
 		WithFlow(
 			Flow[int]("flow1").
 				WithHandler(
@@ -820,7 +820,7 @@ func TestBuiltApp_WaitsForRunningHandlersToFinish_BeforeClosingApp(t *testing.T)
 		).
 		WithTrigger(tr)
 
-	app, err := App("app").
+	app, err := App(t.Context(), "app").
 		WithFlow(flow).
 		Build()
 	if err != nil {
@@ -863,7 +863,7 @@ func TestBuiltApp_ForceCloses_WhenContextIsCancelled(t *testing.T) {
 		).
 		WithTrigger(tr)
 
-	app, err := App("app").
+	app, err := App(t.Context(), "app").
 		WithFlow(flow).
 		Build()
 	if err != nil {
@@ -911,7 +911,7 @@ func TestBuiltApp_WaitsForBothHandlersBeforeStopping_WhenTheyArePartOfSameCompon
 		).
 		WithTrigger(tr2)
 
-	app, err := App("app").
+	app, err := App(t.Context(), "app").
 		WithFlow(flow1).
 		WithFlow(flow2).
 		WithComponents(
@@ -961,7 +961,7 @@ func TestBuiltApp_RunsStopFlow_WhenStoppingApp(t *testing.T) {
 				}),
 		).
 		WithTrigger(tr)
-	app, err := App("app").
+	app, err := App(t.Context(), "app").
 		WithFlow(flow).
 		WithStopFlow(456, flow).
 		Build()
@@ -994,7 +994,7 @@ func TestBuiltApp_ReturnsErrorWhenTriggeringFlow_IfAppIsStopping(t *testing.T) {
 		).
 		WithTrigger(tr)
 
-	app, err := App("app").
+	app, err := App(t.Context(), "app").
 		WithFlow(flow).
 		Build()
 	if err != nil {
@@ -1037,7 +1037,7 @@ func TestTimerTrigger_TriggersFlowOnSchedule(t *testing.T) {
 				WithHandleFunc(handle),
 		).
 		WithTrigger(trigger)
-	app := App("app").
+	app := App(t.Context(), "app").
 		WithFlow(flow)
 
 	// Act
