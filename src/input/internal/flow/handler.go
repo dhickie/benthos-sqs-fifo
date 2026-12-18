@@ -1,7 +1,6 @@
 package flow
 
 import (
-	"context"
 	"log/slog"
 	"uuid"
 )
@@ -10,27 +9,27 @@ import (
 type handler struct {
 	id         string
 	name       string
-	handleFunc func(context.Context, handlerContext, []*message) []*handlerResult
+	handleFunc func(*Lifetime, handlerContext, []*message) []*handlerResult
 }
 
-func (h *handler) handle(ctx context.Context, hCtx handlerContext, msgs []*message) []*handlerResult {
-	return h.handleFunc(ctx, hCtx, msgs)
+func (h *handler) handle(l *Lifetime, hCtx handlerContext, msgs []*message) []*handlerResult {
+	return h.handleFunc(l, hCtx, msgs)
 }
 
-type endHandleFunc[Tin any] func(context.Context, EndHandlerContext[Tin], *Message[Tin]) *EndHandlerResult
-type batchEndHandleFunc[Tin any] func(context.Context, EndHandlerContext[Tin], []*Message[Tin]) []*EndHandlerResult
-type handleFunc[Tin, Tout any] func(context.Context, HandlerContext[Tin, Tout], *Message[Tin]) *HandlerResult[Tout]
-type batchHandleFunc[Tin, Tout any] func(context.Context, HandlerContext[Tin, Tout], []*Message[Tin]) []*HandlerResult[Tout]
-type splitHandleFunc[Tin any] func(context.Context, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult
-type batchSplitHandleFunc[Tin any] func(context.Context, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult
+type endHandleFunc[Tin any] func(*Lifetime, EndHandlerContext[Tin], *Message[Tin]) *EndHandlerResult
+type batchEndHandleFunc[Tin any] func(*Lifetime, EndHandlerContext[Tin], []*Message[Tin]) []*EndHandlerResult
+type handleFunc[Tin, Tout any] func(*Lifetime, HandlerContext[Tin, Tout], *Message[Tin]) *HandlerResult[Tout]
+type batchHandleFunc[Tin, Tout any] func(*Lifetime, HandlerContext[Tin, Tout], []*Message[Tin]) []*HandlerResult[Tout]
+type splitHandleFunc[Tin any] func(*Lifetime, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult
+type batchSplitHandleFunc[Tin any] func(*Lifetime, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult
 
 // Creates an end handler ie one that completes a flow with no follow-on outputs
-func newEndHandler[Tin any](name string, f func(context.Context, EndHandlerContext[Tin], *Message[Tin]) *EndHandlerResult) *handler {
+func newEndHandler[Tin any](name string, f func(*Lifetime, EndHandlerContext[Tin], *Message[Tin]) *EndHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
 		name: name,
-		handleFunc: func(ctx context.Context, hCtx handlerContext, msgs []*message) []*handlerResult {
-			if result := f(ctx, (EndHandlerContext[Tin])(hCtx), (*Message[Tin])(msgs[0])); result == nil {
+		handleFunc: func(l *Lifetime, hCtx handlerContext, msgs []*message) []*handlerResult {
+			if result := f(l, (EndHandlerContext[Tin])(hCtx), (*Message[Tin])(msgs[0])); result == nil {
 				return make([]*handlerResult, 0)
 			} else {
 				return []*handlerResult{
@@ -42,17 +41,17 @@ func newEndHandler[Tin any](name string, f func(context.Context, EndHandlerConte
 }
 
 // Creates a batched end handler that receives batches instead of single messages
-func newBatchEndHandler[Tin any](name string, f func(context.Context, EndHandlerContext[Tin], []*Message[Tin]) []*EndHandlerResult) *handler {
+func newBatchEndHandler[Tin any](name string, f func(*Lifetime, EndHandlerContext[Tin], []*Message[Tin]) []*EndHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
 		name: name,
-		handleFunc: func(ctx context.Context, hCtx handlerContext, msgs []*message) []*handlerResult {
+		handleFunc: func(l *Lifetime, hCtx handlerContext, msgs []*message) []*handlerResult {
 			conv := make([]*Message[Tin], len(msgs))
 			for i := range len(msgs) {
 				conv[i] = (*Message[Tin])(msgs[i])
 			}
 
-			if result := f(ctx, (EndHandlerContext[Tin])(hCtx), conv); result != nil {
+			if result := f(l, (EndHandlerContext[Tin])(hCtx), conv); result != nil {
 				resConv := make([]*handlerResult, len(result))
 				for i := range len(result) {
 					resConv[i] = (*handlerResult)(result[i])
@@ -66,12 +65,12 @@ func newBatchEndHandler[Tin any](name string, f func(context.Context, EndHandler
 }
 
 // Creates a new standard handler ie. one that receives one message and returns one message for the next step in the pipeline
-func newHandler[Tin, Tout any](name string, f func(context.Context, HandlerContext[Tin, Tout], *Message[Tin]) *HandlerResult[Tout]) *handler {
+func newHandler[Tin, Tout any](name string, f func(*Lifetime, HandlerContext[Tin, Tout], *Message[Tin]) *HandlerResult[Tout]) *handler {
 	return &handler{
 		id:   uuid.New().String(),
 		name: name,
-		handleFunc: func(ctx context.Context, hCtx handlerContext, msgs []*message) []*handlerResult {
-			if result := f(ctx, (HandlerContext[Tin, Tout])(hCtx), (*Message[Tin])(msgs[0])); result != nil {
+		handleFunc: func(l *Lifetime, hCtx handlerContext, msgs []*message) []*handlerResult {
+			if result := f(l, (HandlerContext[Tin, Tout])(hCtx), (*Message[Tin])(msgs[0])); result != nil {
 				return []*handlerResult{
 					(*handlerResult)(result),
 				}
@@ -83,17 +82,17 @@ func newHandler[Tin, Tout any](name string, f func(context.Context, HandlerConte
 }
 
 // Creates a batched standard handler
-func newBatchHandler[Tin, Tout any](name string, f func(context.Context, HandlerContext[Tin, Tout], []*Message[Tin]) []*HandlerResult[Tout]) *handler {
+func newBatchHandler[Tin, Tout any](name string, f func(*Lifetime, HandlerContext[Tin, Tout], []*Message[Tin]) []*HandlerResult[Tout]) *handler {
 	return &handler{
 		id:   uuid.New().String(),
 		name: name,
-		handleFunc: func(ctx context.Context, hCtx handlerContext, msgs []*message) []*handlerResult {
+		handleFunc: func(l *Lifetime, hCtx handlerContext, msgs []*message) []*handlerResult {
 			conv := make([]*Message[Tin], len(msgs))
 			for i := range len(msgs) {
 				conv[i] = (*Message[Tin])(msgs[i])
 			}
 
-			if result := f(ctx, (HandlerContext[Tin, Tout])(hCtx), conv); result != nil {
+			if result := f(l, (HandlerContext[Tin, Tout])(hCtx), conv); result != nil {
 				resConv := make([]*handlerResult, len(result))
 				for i := range len(result) {
 					resConv[i] = (*handlerResult)(result[i])
@@ -107,12 +106,12 @@ func newBatchHandler[Tin, Tout any](name string, f func(context.Context, Handler
 }
 
 // Creates a split handler ie. one that has one input pipe and sends messages to two or more output pipes
-func newSplitHandler[Tin any](name string, f func(context.Context, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult) *handler {
+func newSplitHandler[Tin any](name string, f func(*Lifetime, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
 		name: name,
-		handleFunc: func(ctx context.Context, hCtx handlerContext, msgs []*message) []*handlerResult {
-			if result := f(ctx, (SplitHandlerContext[Tin])(hCtx), (*Message[Tin])(msgs[0])); result != nil {
+		handleFunc: func(l *Lifetime, hCtx handlerContext, msgs []*message) []*handlerResult {
+			if result := f(l, (SplitHandlerContext[Tin])(hCtx), (*Message[Tin])(msgs[0])); result != nil {
 				return []*handlerResult{
 					(*handlerResult)(result),
 				}
@@ -124,16 +123,16 @@ func newSplitHandler[Tin any](name string, f func(context.Context, SplitHandlerC
 }
 
 // Creates a batched split handler
-func newBatchSplitHandler[Tin any](name string, f func(context.Context, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult) *handler {
+func newBatchSplitHandler[Tin any](name string, f func(*Lifetime, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult) *handler {
 	return &handler{
 		id:   uuid.New().String(),
 		name: name,
-		handleFunc: func(ctx context.Context, hCtx handlerContext, msgs []*message) []*handlerResult {
+		handleFunc: func(l *Lifetime, hCtx handlerContext, msgs []*message) []*handlerResult {
 			conv := make([]*Message[Tin], len(msgs))
 			for i := range len(msgs) {
 				conv[i] = (*Message[Tin])(msgs[i])
 			}
-			if result := f(ctx, (SplitHandlerContext[Tin])(hCtx), conv); result != nil {
+			if result := f(l, (SplitHandlerContext[Tin])(hCtx), conv); result != nil {
 				resConv := make([]*handlerResult, len(result))
 				for i := range len(result) {
 					resConv[i] = (*handlerResult)(result[i])

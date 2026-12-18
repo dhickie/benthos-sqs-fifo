@@ -1,7 +1,6 @@
 package flow
 
 import (
-	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
 	"log/slog"
 	"sync"
@@ -17,8 +16,8 @@ type component struct {
 	rChan     []*<-chan *handlerJob            // All of the receive channels for incoming pipes
 	rChanMap  map[*<-chan *handlerJob]*handler // Map of receive channels to their corresponding handlers
 
-	ctx context.Context // Lifetime context
-	wg  *sync.WaitGroup // App waitgroup that tracks how many goroutines are running
+	lifetime *Lifetime
+	wg       *sync.WaitGroup // App waitgroup that tracks how many goroutines are running
 
 	workerPool *workerPool
 
@@ -64,7 +63,7 @@ type handlerJob struct {
 	msgs    []*message
 }
 
-func newComponent(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, appWg *util.ContextWaitGroup, couplings []*handlerCoupling, maxConcurrency int) *component {
+func newComponent(lifetime *Lifetime, wg *sync.WaitGroup, logger *slog.Logger, appWg *util.ContextWaitGroup, couplings []*handlerCoupling, maxConcurrency int) *component {
 	inputs := make([]*pipe, 0, len(couplings))
 	inputMap := make(map[string]*handler, len(couplings))
 	outputMap := make(map[string]map[string]*pipe, len(couplings))
@@ -72,7 +71,7 @@ func newComponent(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, 
 	rChan := make([]*<-chan *handlerJob, len(couplings))
 	rChanMap := make(map[*<-chan *handlerJob]*handler, len(couplings))
 
-	pool := newWorkerPool(ctx, wg, logger, appWg, maxConcurrency)
+	pool := newWorkerPool(lifetime, wg, logger, appWg, maxConcurrency)
 
 	for i, c := range couplings {
 		inputs = append(inputs, c.inputPipe)
@@ -90,7 +89,7 @@ func newComponent(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, 
 		inputs:     inputs,
 		rChan:      rChan,
 		rChanMap:   rChanMap,
-		ctx:        ctx,
+		lifetime:   lifetime,
 		wg:         wg,
 		workerPool: pool,
 		retryMap:   retryMap,
@@ -112,7 +111,7 @@ func (c *component) processLoop() {
 	var retryPolicy *retryPolicy
 
 	for {
-		if i, err = arraySelect(c.ctx, c.rChan, &job, &ok); err != nil {
+		if i, err = arraySelect(c.lifetime.StoppedContext, c.rChan, &job, &ok); err != nil {
 			return
 		}
 

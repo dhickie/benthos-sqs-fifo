@@ -28,7 +28,7 @@ type pipe struct {
 	id   string // A unique identifier for the pipe
 	name string // A name for the pipe - used in logging
 
-	ctx context.Context // The context for the lifetime of the pipe - cancelled when processing loops should stop
+	lifetime *Lifetime // Lifetime of the application - tells the processing loops when to stop
 
 	bp   *batchPolicy  // The batch policy that governs when batches are propagated to receivers
 	size *atomic.Int32 // The number of messages waiting to be received in the pipe
@@ -55,7 +55,7 @@ type pipe struct {
 // Creates a pipe with the provided name, using the provided batch policy and logger.
 // flowName is the name of the flow that the handler on the other end of the output is part of,
 // while nextFlows is the name of the flows that follow on from that handler.
-func newPipe(ctx context.Context, wg *sync.WaitGroup, name string, bp *batchPolicy, logger *slog.Logger, flowName string, nextFlows []string) *pipe {
+func newPipe(lifetime *Lifetime, wg *sync.WaitGroup, name string, bp *batchPolicy, logger *slog.Logger, flowName string, nextFlows []string) *pipe {
 	// Apply a default batch policy if one isn't provided
 	if bp == nil {
 		bp = newBatchPolicy(defaultBatchSize, time.Duration(defaultBatchPeriodSeconds)*time.Second)
@@ -68,7 +68,7 @@ func newPipe(ctx context.Context, wg *sync.WaitGroup, name string, bp *batchPoli
 	c := &pipe{
 		id:        uuid.NewString(),
 		name:      name,
-		ctx:       ctx,
+		lifetime:  lifetime,
 		bp:        bp,
 		input:     make(chan []any),
 		output:    make(chan *handlerJob),
@@ -105,9 +105,9 @@ func (c *pipe) send(ctx context.Context, m ...any) error {
 // If the provided context is cancelled, any wait for a new batch is abandoned and an error is returned.
 func (c *pipe) receive(ctx context.Context) (*handlerJob, error) {
 	select {
-	case <-c.ctx.Done():
+	case <-c.lifetime.Stopped():
 		c.logger.Debug("Pipe closed while waiting for batch", logPropPipeName, c.name)
-		return nil, c.ctx.Err()
+		return nil, c.lifetime.StoppedContext.Err()
 	case <-ctx.Done():
 		c.logger.Debug("Context cancelled while waiting for batch", logPropPipeName, c.name)
 		return nil, ctx.Err()
@@ -125,7 +125,7 @@ func (c *pipe) receiveChan() <-chan *handlerJob {
 func (c *pipe) inputLoop() {
 	for {
 		select {
-		case <-c.ctx.Done():
+		case <-c.lifetime.Stopped():
 			c.logger.Debug("Input loop: lifetime context cancelled - killing loop", logPropPipeName, c.name)
 			return
 		case <-c.ticker.C: // Batch period has expired
@@ -182,7 +182,7 @@ func (c *pipe) outputLoop() {
 		defer c.batchLock.Unlock()
 
 		for len(c.batches) == 0 {
-			if err := c.batchCond.Wait(c.ctx); err != nil {
+			if err := c.batchCond.Wait(c.lifetime.StoppedContext); err != nil {
 				c.logger.Debug("Output loop: lifetime context cancelled while waiting for batch", logPropPipeName, c.name)
 				return nil, err
 			}
@@ -209,7 +209,7 @@ func (c *pipe) outputLoop() {
 		}
 
 		select {
-		case <-c.ctx.Done(): // App is stopping
+		case <-c.lifetime.Stopped(): // App has stopped
 			c.logger.Debug("Output loop: lifetime context cancelled while waiting for receiver", logPropPipeName, c.name)
 			stopLog()
 			return

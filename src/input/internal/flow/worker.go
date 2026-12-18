@@ -1,7 +1,6 @@
 package flow
 
 import (
-	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/wait"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
 	"fmt"
@@ -14,27 +13,27 @@ type workerPool struct {
 	workers  []*worker
 	workChan chan *workItem
 
-	ctx     context.Context
-	wg      *sync.WaitGroup        // Tracks work currently in progress by this worker pool
-	appWg   *util.ContextWaitGroup // Tracks number of messages in progress across whole app
-	stopped chan struct{}
+	lifetime *Lifetime
+	wg       *sync.WaitGroup        // Tracks work currently in progress by this worker pool
+	appWg    *util.ContextWaitGroup // Tracks number of messages in progress across whole app
+	stopped  chan struct{}
 
 	logger *slog.Logger
 }
 
 // Creates a new worker pool.
 // Concurrency of the pool is controlled by the number of workers provided when creating the pool.
-func newWorkerPool(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, appWg *util.ContextWaitGroup, numWorkers int) *workerPool {
+func newWorkerPool(lifetime *Lifetime, wg *sync.WaitGroup, logger *slog.Logger, appWg *util.ContextWaitGroup, numWorkers int) *workerPool {
 	workers := make([]*worker, numWorkers)
 	input := make(chan *workItem)
 	for i := range numWorkers {
-		workers[i] = newWorker(ctx, wg, input)
+		workers[i] = newWorker(lifetime, wg, input)
 	}
 
 	wp := &workerPool{
 		workers:  workers,
 		workChan: input,
-		ctx:      ctx,
+		lifetime: lifetime,
 		wg:       wg,
 		appWg:    appWg,
 		stopped:  make(chan struct{}),
@@ -59,7 +58,7 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 			numAttempts++
 
 			hCtx := job.context
-			r := h.handle(p.ctx, hCtx, job.msgs)
+			r := h.handle(p.lifetime, hCtx, job.msgs)
 			errors := make([]*handlerResult, 0, len(job.msgs))
 
 			// Work through the results, sending successes on to subsequent handlers as appropriate
@@ -76,11 +75,11 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 								"requestedFlow",
 								w.flowName)
 						} else {
-							pipe.send(p.ctx, w.value)
+							pipe.send(p.lifetime.StoppedContext, w.value)
 						}
 					}
-				} else if p.ctx.Err() != nil { // Was the context cancelled?
-					return p.ctx.Err()
+				} else if p.lifetime.StoppedContext.Err() != nil { // Was the context cancelled?
+					return p.lifetime.StoppedContext.Err()
 				} else {
 					errors = append(errors, v)
 				}
@@ -105,7 +104,7 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 					// Retry the failures
 					job.msgs = errorMsgs
 
-					if err := wait.For(p.ctx, retryPolicy.interval); err != nil {
+					if err := wait.For(p.lifetime.StoppedContext, retryPolicy.interval); err != nil {
 						return err // Return the error from the context if it was cancelled while waiting
 					}
 					continue
@@ -115,7 +114,7 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 					for i, v := range errorMsgs {
 						errorMsgValues[i] = v.value
 					}
-					if err := retryPolicy.errPipe.send(p.ctx, errorMsgValues...); err != nil {
+					if err := retryPolicy.errPipe.send(p.lifetime.StoppedContext, errorMsgValues...); err != nil {
 						return err
 					}
 					p.appWg.Add(len(job.msgs))
@@ -138,8 +137,8 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 	wi := newWorkItem(f)
 
 	select {
-	case <-p.ctx.Done():
-		return p.ctx.Err()
+	case <-p.lifetime.Stopped():
+		return p.lifetime.StoppedContext.Err()
 	case p.workChan <- wi:
 		return nil
 	}
@@ -147,17 +146,17 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 
 // A worker that makes up part of the pool and picks up work to execute
 type worker struct {
-	input chan *workItem
-	ctx   context.Context
+	input    chan *workItem
+	lifetime *Lifetime
 }
 
 // Creates a new worker.
 // The provided Context is cancelled when the worker should stop.
 // The provided WaitGroup is used to signal when the worker has stopped.
-func newWorker(ctx context.Context, wg *sync.WaitGroup, input chan *workItem) *worker {
+func newWorker(lifetime *Lifetime, wg *sync.WaitGroup, input chan *workItem) *worker {
 	w := &worker{
-		input: input,
-		ctx:   ctx,
+		input:    input,
+		lifetime: lifetime,
 	}
 
 	wg.Go(w.run)
@@ -171,13 +170,13 @@ func (w *worker) run() {
 
 	for {
 		select {
-		case <-w.ctx.Done():
+		case <-w.lifetime.Stopped():
 			return
 		default:
 		}
 
 		select {
-		case <-w.ctx.Done():
+		case <-w.lifetime.Stopped():
 			return
 		case i = <-w.input:
 			if err = i.f(); err != nil {
