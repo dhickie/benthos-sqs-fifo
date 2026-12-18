@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -53,4 +54,10 @@ func (m *MockSqsClient) ChangeMessageVisibilityBatch(ctx context.Context, params
 	}
 
 	return result.(*sqs.ChangeMessageVisibilityBatchOutput), args.Error(1)
+}
+
+func (m *MockSqsClient) EmptyReceiveOutput() *sqs.ReceiveMessageOutput {
+	return &sqs.ReceiveMessageOutput{
+		Messages: make([]types.Message, 0),
+	}
 }

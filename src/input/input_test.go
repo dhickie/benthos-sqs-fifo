@@ -64,11 +64,14 @@ func TestConnect_BuildsApp_AndStartsProcessingAcks(t *testing.T) {
 		config.MaxPendingAcks = 1
 	}
 	msgs := test.CreateRawMessages(1, 2)
+	sqsOutput := &sqs.ReceiveMessageOutput{
+		Messages: msgs,
+	}
 	setupSqs := func(client *mocks.MockSqsClient) {
 		// Return two messages from the same group, so we can check that the first message has been acked
 		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(msgs, nil).Once()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return([]types.Message{}, nil)
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(sqsOutput, nil).Once()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(client.EmptyReceiveOutput(), nil)
 	}
 	input := createInput(t, setupConf, setupSqs)
 	t.Cleanup(func() {
@@ -110,11 +113,14 @@ func TestConnect_BuildsApp_AndStartsProcessingNacks(t *testing.T) {
 		config.MaxProcessingAttempts = 1
 	}
 	msgs := test.CreateRawMessages(2, 2)
+	sqsOutput := &sqs.ReceiveMessageOutput{
+		Messages: msgs,
+	}
 	setupSqs := func(client *mocks.MockSqsClient) {
 		// Return two messages from the same group, so we can check that the first message has been acked
 		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(msgs, nil).Once()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return([]types.Message{}, nil)
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(sqsOutput, nil).Once()
+		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(client.EmptyReceiveOutput(), nil)
 	}
 	input := createInput(t, setupConf, setupSqs)
 	t.Cleanup(func() {
