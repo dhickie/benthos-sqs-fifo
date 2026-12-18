@@ -292,55 +292,34 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 
 	// Build the flow objects
 	flows := make(map[string]*flow)
-	triggerStartMap := make(map[*flow]func(context.Context, *builtFlow, *slog.Logger) error)
-	triggerStopFuncs := make([]func(context.Context) error, 0, len(a.flows))
 	for _, v := range a.flows {
-		inputPipe := flowMap[v.name][0].inputPipe
-		endComponent := componentMap[flowMap[v.name][len(flowMap[v.name])-1].handler.name]
-		flow := &flow{
-			name:         v.name,
-			triggerT:     v.triggerT,
-			inputPipe:    inputPipe,
-			endComponent: endComponent,
-			appWg:        appWg,
-		}
-
-		if v.triggerStartFunc != nil && v.triggerStopFunc != nil {
-			triggerStartMap[flow] = v.triggerStartFunc
-			triggerStopFuncs = append(triggerStopFuncs, v.triggerStopFunc)
-		}
-
-		flows[v.name] = flow
+		v.buildFlowObject(&flows, flowMap, componentMap, appWg)
 	}
 
 	// Build the stop flows
+	stopFlowMap := make(map[string]*flow)
+	for _, v := range a.stopFlows {
+		if f, ok := flows[v.flow.name]; ok {
+			stopFlowMap[v.flow.name] = f
+		} else {
+			v.flow.buildFlowObject(&stopFlowMap, flowMap, componentMap, appWg)
+		}
+	}
 	stopFlows := make([]stopFlow, 0, len(a.stopFlows))
 	for _, v := range a.stopFlows {
-		// Re-use the flow object from the main flow, if this is also a main flow
-		if f, ok := flows[v.flow.name]; ok {
-			stopFlow := stopFlow{
-				value: v.value,
-				flow:  f,
-			}
-			stopFlows = append(stopFlows, stopFlow)
-		} else {
-			inputPipe := flowMap[v.flow.name][0].inputPipe
-			endComponent := componentMap[flowMap[v.flow.name][len(flowMap[v.flow.name])-1].handler.name]
-			flow := &flow{
-				name:         v.flow.name,
-				triggerT:     v.flow.triggerT,
-				inputPipe:    inputPipe,
-				endComponent: endComponent,
-				appWg:        appWg,
-			}
+		flow := stopFlowMap[v.flow.name]
+		stopFlow := stopFlow{
+			value: v.value,
+			flow:  flow,
+		}
+		stopFlows = append(stopFlows, stopFlow)
+	}
 
-			stopFlow := stopFlow{
-				value: v.value,
-				flow:  flow,
-			}
-			// We don't need to maintain a collection of trigger start/stop functions for stop flows
-			// because client code shouldn't be triggering these.
-			stopFlows = append(stopFlows, stopFlow)
+	// Build a collection of trigger stop functions
+	triggerStopFuncs := make([]func(context.Context) error, 0, len(a.flows))
+	for _, v := range flows {
+		if v.triggerStop != nil {
+			triggerStopFuncs = append(triggerStopFuncs, v.triggerStop)
 		}
 	}
 
@@ -367,18 +346,20 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	}
 
 	// Start all the triggers, with a 10 second timeout (for now)
-	for k, v := range triggerStartMap {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(10)*time.Second)
-		builtFlow := &builtFlow{
-			flow:     k,
-			stopLock: builtApp.stopLock,
-			stopping: builtApp.stopping,
+	for _, v := range flows {
+		if v.triggerStart != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(10)*time.Second)
+			builtFlow := &builtFlow{
+				flow:     v,
+				stopLock: builtApp.stopLock,
+				stopping: builtApp.stopping,
+			}
+			if err := v.triggerStart(ctx, builtFlow, a.logger); err != nil {
+				err := fmt.Sprintf("Trigger for flow %v failed to start with error %v", builtFlow.flow.name, err.Error())
+				panic(err)
+			}
+			cancel()
 		}
-		if err := v(ctx, builtFlow, a.logger); err != nil {
-			err := fmt.Sprintf("Trigger for flow %v failed to start with error %v", builtFlow.flow.name, err.Error())
-			panic(err)
-		}
-		cancel()
 	}
 
 	return builtApp, nil
@@ -567,6 +548,54 @@ func (fb *flowBuilder) buildCouplings(
 	(*flowMap)[fb.name] = couplings
 	inProg.Remove(fb.name)
 	return couplings
+}
+
+// Builds the collections of functions that start and stop the configured triggers for this flow
+// and any sub/error/continuing flows
+func (fb *flowBuilder) buildFlowObject(
+	complete *map[string]*flow, // Flows which have already been processed
+	flowMap map[string][]*handlerCoupling, // Map of flow names to their handler couplings
+	componentMap map[string]*component, // Map of handler names to components
+	appWg *util.ContextWaitGroup,
+) {
+	if _, ok := (*complete)[fb.name]; ok {
+		// Flow object has already been built
+		return
+	}
+
+	// Build the flow object for this flow
+	inputPipe := flowMap[fb.name][0].inputPipe
+	endComponent := componentMap[flowMap[fb.name][len(flowMap[fb.name])-1].handler.name]
+	flow := &flow{
+		name:         fb.name,
+		triggerT:     fb.triggerT,
+		inputPipe:    inputPipe,
+		endComponent: endComponent,
+		appWg:        appWg,
+		triggerStart: fb.triggerStartFunc,
+		triggerStop:  fb.triggerStopFunc,
+	}
+	(*complete)[fb.name] = flow
+
+	// Build the flow object for the continuing flow if it exists
+	if fb.continuingFlow != nil {
+		fb.continuingFlow.buildFlowObject(complete, flowMap, componentMap, appWg)
+	}
+
+	// Build the flow objects for any error flows or continuing flows used by the handlers in this flow
+	for _, v := range fb.handlers {
+		// Error flow
+		if v.errorFlow != nil {
+			v.errorFlow.buildFlowObject(complete, flowMap, componentMap, appWg)
+		}
+
+		// Split handler continuing flows
+		if v.continuingFlows != nil {
+			for _, w := range v.continuingFlows {
+				w.buildFlowObject(complete, flowMap, componentMap, appWg)
+			}
+		}
+	}
 }
 
 type completedHandlerBuilder struct {
@@ -1327,6 +1356,9 @@ type flow struct {
 	inputPipe    *pipe
 	endComponent *component // The component that ends the flow
 	appWg        *util.ContextWaitGroup
+
+	triggerStart func(context.Context, *builtFlow, *slog.Logger) error
+	triggerStop  func(context.Context) error
 }
 
 type stopFlow struct {

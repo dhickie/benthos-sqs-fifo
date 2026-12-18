@@ -595,6 +595,45 @@ func TestFluentApi_CanCreateApp_WithInitialHandlerState(t *testing.T) {
 	assert.Equal(t, "321", result)
 }
 
+func TestFluentApi_AllowsTriggeringOfFlow_WhenItIsntAMainFlow(t *testing.T) {
+	// Arrange
+	input := "123"
+	expectedOutput := "321"
+	outputChan := make(chan string, 1)
+
+	endTrigger := NewManualTrigger[string]()
+	endFlow := Flow[string]("reverseFlow").
+		WithHandler(
+			EndHandler[string]("reverseHandler").
+				WithHandleFunc(func(_ context.Context, c EndHandlerContext[string], i *Message[string]) *EndHandlerResult {
+					outputChan <- reverse(i.Value())
+					return nil
+				}),
+		).
+		WithTrigger(endTrigger)
+
+	startFlow := Flow[int]("itoaFlow").
+		WithHandler(
+			Handler[int, string]("itoaHandler").
+				WithHandleFunc(itoa),
+		).
+		WithFlow(endFlow)
+
+	app, err := App("app").
+		WithFlow(startFlow).
+		Build()
+	require.NoError(t, err)
+
+	defer app.Stop(t.Context())
+
+	// Act
+	require.NoError(t, endTrigger.Trigger(t.Context(), input))
+	output := <-outputChan
+
+	// Assert
+	assert.Equal(t, expectedOutput, output)
+}
+
 func TestFluentApi_ReturnsErrorIfTriggerHasNotStarted(t *testing.T) {
 	tr := NewManualTrigger[string]()
 	assert.Error(t, tr.Trigger(t.Context(), "input"))
