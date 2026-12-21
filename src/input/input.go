@@ -65,79 +65,79 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 	// TODO - put receiving in its own component
 	receiveMsgsFlow := flow.Flow[struct{}]("receiveMessages").
 		WithHandler(
-			flow.Handler[struct{}, *models.SqsMessage]("sqsReceiveMessages").
+			flow.Handler[struct{}, models.SqsMessage]("sqsReceiveMessages").
 				WithBatching(maxReceiveBatchSize, time.Millisecond).
 				WithRetryPeriod(time.Duration(0)). // We use long polling so retry immediately
 				WithHandleFunc(client.ReceiveMessages),
 		).
 		WithHandler(
-			flow.EndHandler[*models.SqsMessage]("trackerAddMessage").
+			flow.EndHandler[models.SqsMessage]("trackerAddMessage").
 				WithHandleFunc(tracker.AddMessage),
 		).
 		WithTrigger(receiveTrigger)
-	purgeGroupFlow := flow.Flow[*models.SqsMessage]("purgeGroup").
+	purgeGroupFlow := flow.Flow[models.SqsMessage]("purgeGroup").
 		WithHandler(
-			flow.Handler[*models.SqsMessage, []*models.SqsMessage]("trackerPurgeGroup").
+			flow.Handler[models.SqsMessage, []models.SqsMessage]("trackerPurgeGroup").
 				WithHandleFunc(tracker.PurgeGroup),
 		).
 		WithHandler(
-			flow.Handler[[]*models.SqsMessage, struct{}]("sqsResetGroupVisibility").
+			flow.Handler[[]models.SqsMessage, struct{}]("sqsResetGroupVisibility").
 				WithHandleFunc(client.ResetGroupVisibility),
 		).
 		WithFlow(receiveMsgsFlow)
 	ackFlow := flow.Flow[string]("ack").
 		WithHandler(
-			flow.Handler[string, *models.SqsMessage]("getMessageById").
+			flow.Handler[string, models.SqsMessage]("getMessageById").
 				WithHandleFunc(tracker.GetMessageById),
 		).
 		WithHandler(
-			flow.Handler[*models.SqsMessage, *models.SqsMessage]("sqsDeleteMessage").
+			flow.Handler[models.SqsMessage, models.SqsMessage]("sqsDeleteMessage").
 				WithBatching(maxAckBatchSize, time.Second).
 				WithMaxAttempts(3).
 				WithErrorFlow(purgeGroupFlow).
 				WithHandleFunc(client.DeleteMessages),
 		).
 		WithHandler(
-			flow.Handler[*models.SqsMessage, struct{}]("ackTrackerRemoveMessage").
+			flow.Handler[models.SqsMessage, struct{}]("ackTrackerRemoveMessage").
 				WithHandleFunc(tracker.RemoveMessage),
 		).
 		WithFlow(receiveMsgsFlow).
 		WithTrigger(ackTrigger)
 	nackFlow := flow.Flow[string]("nack").
 		WithHandler(
-			flow.Handler[string, *models.SqsMessage]("trackerAddAttempt").
+			flow.Handler[string, models.SqsMessage]("trackerAddAttempt").
 				WithHandleFunc(tracker.AddProcessAttempt),
 		).
 		WithFlow(purgeGroupFlow).
 		WithTrigger(nackTrigger)
 	refreshFlow := flow.Flow[struct{}]("refreshDeadlines").
 		WithHandler(
-			flow.Handler[struct{}, *models.SqsMessage]("refreshTrackerGetAllMessages").
+			flow.Handler[struct{}, models.SqsMessage]("refreshTrackerGetAllMessages").
 				WithHandleFunc(tracker.GetAllMessages),
 		).
 		WithHandler(
-			flow.Handler[*models.SqsMessage, *models.SqsMessage]("refresherCheckDeadline").
+			flow.Handler[models.SqsMessage, models.SqsMessage]("refresherCheckDeadline").
 				WithHandleFunc(refresher.CheckDeadline),
 		).
 		WithHandler(
-			flow.Handler[*models.SqsMessage, *models.SqsMessage]("refreshSqsSetVisibility").
+			flow.Handler[models.SqsMessage, models.SqsMessage]("refreshSqsSetVisibility").
 				WithBatching(maxSqsBatchSize, time.Second).
 				WithMaxAttempts(3).
 				WithErrorFlow(purgeGroupFlow).
 				WithHandleFunc(client.SetMessageVisibility),
 		).
 		WithHandler(
-			flow.EndHandler[*models.SqsMessage]("trackerSetVisibility").
+			flow.EndHandler[models.SqsMessage]("trackerSetVisibility").
 				WithHandleFunc(tracker.SetMessageVisibility),
 		).
 		WithTrigger(refreshTrigger)
 	stopFlow := flow.Flow[struct{}]("resetVisibilityTimeouts").
 		WithHandler(
-			flow.Handler[struct{}, *models.SqsMessage]("stopTrackerGetAllMessages").
+			flow.Handler[struct{}, models.SqsMessage]("stopTrackerGetAllMessages").
 				WithHandleFunc(tracker.GetAllMessages),
 		).
 		WithHandler(
-			flow.EndHandler[*models.SqsMessage]("sqsResetVisibility").
+			flow.EndHandler[models.SqsMessage]("sqsResetVisibility").
 				WithMaxAttempts(1).
 				WithBatching(maxSqsBatchSize, time.Duration(100)*time.Millisecond).
 				WithHandleFunc(client.ResetMessageVisibility),

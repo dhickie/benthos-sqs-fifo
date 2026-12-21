@@ -21,8 +21,8 @@ func NewRefresher(visibilityDeadlineSeconds int) *Refresher {
 
 func (r *Refresher) CheckDeadline(
 	_ *flow.Lifetime,
-	c flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
-	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[*models.SqsMessage] {
+	c flow.HandlerContext[models.SqsMessage, models.SqsMessage],
+	msg *flow.Message[models.SqsMessage]) *flow.HandlerResult[models.SqsMessage] {
 
 	sqsMessage := msg.Value()
 	if time.Until(sqsMessage.Deadline) < r.refreshTime {

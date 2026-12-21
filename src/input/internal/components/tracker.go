@@ -6,7 +6,6 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 )
 
-// TODO - probably shouldn't be passing pointers to the same message around - pass the value instead
 // TODO - add all the comments
 // TODO - add appropriate logging to components
 type Tracker struct {
@@ -36,23 +35,23 @@ func (t *Tracker) GetNextMessage(ctx context.Context) (*models.SqsMessage, error
 
 func (t *Tracker) AddMessage(
 	_ *flow.Lifetime,
-	_ flow.EndHandlerContext[*models.SqsMessage],
-	msg *flow.Message[*models.SqsMessage]) *flow.EndHandlerResult {
+	_ flow.EndHandlerContext[models.SqsMessage],
+	msg *flow.Message[models.SqsMessage]) *flow.EndHandlerResult {
 
 	sqsMessage := msg.Value()
 	groupId := sqsMessage.GetGroupId()
 	if group, ok := t.groupsById[groupId]; ok {
-		group = append(group, sqsMessage)
+		group = append(group, &sqsMessage)
 		t.groupsById[groupId] = group
-		t.msgsById[*sqsMessage.Msg.MessageId] = sqsMessage
+		t.msgsById[*sqsMessage.Msg.MessageId] = &sqsMessage
 	} else {
 		group := make([]*models.SqsMessage, 1)
-		group[0] = sqsMessage
+		group[0] = &sqsMessage
 		t.groupsById[groupId] = group
-		t.msgsById[*sqsMessage.Msg.MessageId] = sqsMessage
+		t.msgsById[*sqsMessage.Msg.MessageId] = &sqsMessage
 
 		// Since this group is new, make the first message available to the input
-		t.pendingChan <- sqsMessage
+		t.pendingChan <- &sqsMessage
 	}
 
 	return nil
@@ -62,8 +61,8 @@ func (t *Tracker) AddMessage(
 // its group available, makes them available to send down the benthos pipeline.
 func (t *Tracker) RemoveMessage(
 	_ *flow.Lifetime,
-	hc flow.HandlerContext[*models.SqsMessage, struct{}],
-	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[struct{}] {
+	hc flow.HandlerContext[models.SqsMessage, struct{}],
+	msg *flow.Message[models.SqsMessage]) *flow.HandlerResult[struct{}] {
 
 	sqsMsg := msg.Value()
 	groupId := sqsMsg.GetGroupId()
@@ -90,10 +89,11 @@ func (t *Tracker) RemoveMessage(
 // It passes on a collection of all purged messages.
 func (t *Tracker) PurgeGroup(
 	_ *flow.Lifetime,
-	hc flow.HandlerContext[*models.SqsMessage, []*models.SqsMessage],
-	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[[]*models.SqsMessage] {
+	hc flow.HandlerContext[models.SqsMessage, []models.SqsMessage],
+	msg *flow.Message[models.SqsMessage]) *flow.HandlerResult[[]models.SqsMessage] {
 
-	groupId := msg.Value().GetGroupId()
+	sqsMsg := msg.Value()
+	groupId := (&sqsMsg).GetGroupId()
 
 	if groupMsgs, ok := t.groupsById[groupId]; ok {
 		for _, v := range groupMsgs {
@@ -108,12 +108,12 @@ func (t *Tracker) PurgeGroup(
 
 func (t *Tracker) GetMessageById(
 	_ *flow.Lifetime,
-	hc flow.HandlerContext[string, *models.SqsMessage],
-	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
+	hc flow.HandlerContext[string, models.SqsMessage],
+	msg *flow.Message[string]) *flow.HandlerResult[models.SqsMessage] {
 
 	msgId := msg.Value()
 	if sqsMsg, ok := t.msgsById[msgId]; ok {
-		return hc.Success(msg, sqsMsg)
+		return hc.Success(msg, *sqsMsg)
 	}
 
 	// Unknown message ID, ignore the request
@@ -122,12 +122,12 @@ func (t *Tracker) GetMessageById(
 
 func (t *Tracker) GetAllMessages(
 	_ *flow.Lifetime,
-	hc flow.HandlerContext[struct{}, *models.SqsMessage],
-	msg *flow.Message[struct{}]) *flow.HandlerResult[*models.SqsMessage] {
+	hc flow.HandlerContext[struct{}, models.SqsMessage],
+	msg *flow.Message[struct{}]) *flow.HandlerResult[models.SqsMessage] {
 
-	msgs := make([]*models.SqsMessage, 0, len(t.msgsById))
+	msgs := make([]models.SqsMessage, 0, len(t.msgsById))
 	for _, v := range t.msgsById {
-		msgs = append(msgs, v)
+		msgs = append(msgs, *v)
 	}
 
 	return hc.Success(msg, msgs...)
@@ -139,8 +139,8 @@ func (t *Tracker) GetAllMessages(
 // their visibilities reset.
 func (t *Tracker) AddProcessAttempt(
 	_ *flow.Lifetime,
-	hc flow.HandlerContext[string, *models.SqsMessage],
-	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
+	hc flow.HandlerContext[string, models.SqsMessage],
+	msg *flow.Message[string]) *flow.HandlerResult[models.SqsMessage] {
 
 	msgId := msg.Value()
 	if sqsMsg, ok := t.msgsById[msgId]; ok {
@@ -148,7 +148,7 @@ func (t *Tracker) AddProcessAttempt(
 
 		if sqsMsg.AttemptNo > t.maxAttempts {
 			// Limit reached, abandon all messages in this group
-			return hc.Success(msg, sqsMsg)
+			return hc.Success(msg, *sqsMsg)
 		} else {
 			// Make the message available again
 			t.pendingChan <- sqsMsg
@@ -160,8 +160,8 @@ func (t *Tracker) AddProcessAttempt(
 
 func (t *Tracker) SetMessageVisibility(
 	_ *flow.Lifetime,
-	_ flow.EndHandlerContext[*models.SqsMessage],
-	msg *flow.Message[*models.SqsMessage]) *flow.EndHandlerResult {
+	_ flow.EndHandlerContext[models.SqsMessage],
+	msg *flow.Message[models.SqsMessage]) *flow.EndHandlerResult {
 
 	sqsMsg := msg.Value()
 	if storedMsg, ok := t.msgsById[*sqsMsg.Msg.MessageId]; ok {
