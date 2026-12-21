@@ -104,7 +104,7 @@ The following configuration options must be set when using this input:
 The following configuration options are optional with sensible default values:
 
 - `base_endpoint` - Default empty - The base AWS endpoint to use, when running with AWS emulators like Floci or LocalStack. Uses real AWS by default.
-- `max_in_flight_messages` - Default 30, Min 1 - The maximum number of messages that may have been received by the input, but not yet acknowledged and deleted from the queue.
+- `max_in_flight_messages` - Default 100, Min 1 - The maximum number of messages that may have been received by the input, but not yet acknowledged and deleted from the queue.
 - `max_processing_attempts` - Default 3, Min 1 - The maximum number of times a message can be attempted to be served to the rest of the pipeline, before it and the remainder of its message group is returned to the queue.
 - `max_pending_acknowledgements` - Default 10, Min 1, Max 10 - The maximum number of pending acknowledgements from the pipeline to allow before processing them and deleting the messages from the queue.
 

@@ -90,7 +90,7 @@ func sqsFifoInputSpec() *service.ConfigSpec {
 			service.NewIntField(confFieldMaxInFlightMessages).
 				Description("The maximum number of messages that can be in-flight concurrently. A message is considered in-flight as soon as it is received from the queue and has not yet been deleted.").
 				ShortDescription("The maximum number of messages that can be in-flight concurrently.").
-				Default(30).
+				Default(100).
 				Advanced(),
 			service.NewIntField(confFieldMaxProcessingAttempts).
 				Description("The maximum number of times processing of a message will be attempted before returning it to the queue. If this limit is reached and processing of a message is abandoned, then all in-flight messages for that group ID will be returned to the queue. Setting this to a high value will delay the message going to any configured deadletter queue, as well as the message being picked up by a different application instance. Setting this to a low value can lead to messages going to a deadletter queue prematurely, especially if message group IDs are coarsely grained. A value of 0 will retry failed messages indefinitely.").
