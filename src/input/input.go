@@ -153,7 +153,6 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 	sqsComponent := flow.Component("sqsClient").
 		WithConcurrency(maxAckConcurrency).
 		WithHandlers(
-			"sqsReceiveMessages",
 			"sqsDeleteMessage",
 			"refreshSqsSetVisibility",
 			"sqsResetVisibility",
