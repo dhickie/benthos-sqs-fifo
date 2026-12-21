@@ -27,6 +27,7 @@ type MockSqsClient struct {
 func NewMockSqsClient() *MockSqsClient {
 	return &MockSqsClient{
 		simulateLatency: false,
+		rng:             test.NewRng(0),
 		msgs:            make([]types.Message, 0),
 		msgsLock:        sync.Mutex{},
 	}

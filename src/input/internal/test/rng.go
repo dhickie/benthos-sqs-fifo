@@ -38,7 +38,7 @@ func (r *Rng) RandFloatRange(min, max, decimals int) float32 {
 	m := int(math.Pow(10, float64(decimals)))
 	mMin := m * min
 	mMax := m * max
-	mV := r.RandRange(mMin, mMax)
+	mV := mMin + r.rng.IntN(mMax-mMin)
 	return float32(mV) / float32(m)
 }
 
@@ -47,7 +47,7 @@ func (r *Rng) RandBool() bool {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 
-	n := r.RandRange(0, 1)
+	n := r.rng.IntN(2)
 	if n == 1 {
 		return true
 	}
