@@ -1,6 +1,9 @@
 package flow
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // Lifetime provides access to the current lifetime state of the application. It has two Context
 // objects - one which will be cancelled when the application has started shutting down, and one
@@ -11,6 +14,10 @@ type Lifetime struct {
 
 	stoppingCancel context.CancelFunc
 	stoppedCancel  context.CancelFunc
+
+	stopLock   sync.RWMutex
+	isStopping bool
+	isStopped  bool
 }
 
 func newLifetime(parent context.Context) *Lifetime {
@@ -22,7 +29,28 @@ func newLifetime(parent context.Context) *Lifetime {
 		stoppingCancel:  stoppingCancel,
 		StoppedContext:  stopped,
 		stoppedCancel:   stoppedCancel,
+		stopLock:        sync.RWMutex{},
+		isStopping:      false,
+		isStopped:       false,
 	}
+}
+
+// IsStopping returns a boolean indicating whether the application is currently stopping.
+// It returns false if the application hasn't begun stopping yet, or if the application
+// has already stopped.
+func (l *Lifetime) IsStopping() bool {
+	l.stopLock.RLock()
+	defer l.stopLock.RUnlock()
+
+	return l.isStopping
+}
+
+// IsStopped returns a boolean indicating whether the application has stopped.
+func (l *Lifetime) IsStopped() bool {
+	l.stopLock.RLock()
+	defer l.stopLock.RUnlock()
+
+	return l.isStopped
 }
 
 // Stopping returns a channel which is closed when the application has begun stopping.
@@ -38,9 +66,27 @@ func (l *Lifetime) Stopped() <-chan struct{} {
 }
 
 func (l *Lifetime) setStopping() {
-	l.stoppingCancel()
+	l.stopLock.Lock()
+	defer l.stopLock.Unlock()
+
+	if !l.isStopped && !l.isStopping {
+		l.stoppingCancel()
+		l.isStopping = true
+	}
 }
 
 func (l *Lifetime) setStopped() {
-	l.stoppedCancel()
+	l.stopLock.Lock()
+	defer l.stopLock.Unlock()
+
+	if !l.isStopped {
+		l.stoppedCancel()
+		l.isStopped = true
+
+		if !l.isStopping {
+			l.stoppingCancel()
+		} else {
+			l.isStopping = false
+		}
+	}
 }

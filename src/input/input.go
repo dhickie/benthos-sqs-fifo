@@ -173,7 +173,7 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 		)
 
 	// Define the app
-	app := flow.App("sqs-fifo-input").
+	app := flow.App(context.Background(), "sqs-fifo-input").
 		WithFlow(ackFlow).
 		WithFlow(nackFlow).
 		WithFlow(refreshFlow).

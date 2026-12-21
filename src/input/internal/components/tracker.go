@@ -35,7 +35,7 @@ func (t *Tracker) GetNextMessage(ctx context.Context) (*models.SqsMessage, error
 }
 
 func (t *Tracker) AddMessage(
-	_ context.Context,
+	_ *flow.Lifetime,
 	_ flow.EndHandlerContext[*models.SqsMessage],
 	msg *flow.Message[*models.SqsMessage]) *flow.EndHandlerResult {
 
@@ -61,7 +61,7 @@ func (t *Tracker) AddMessage(
 // RemoveMessage removes the provided message from the tracker, and if there are more messages from
 // its group available, makes them available to send down the benthos pipeline.
 func (t *Tracker) RemoveMessage(
-	_ context.Context,
+	_ *flow.Lifetime,
 	hc flow.HandlerContext[*models.SqsMessage, struct{}],
 	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[struct{}] {
 
@@ -89,7 +89,7 @@ func (t *Tracker) RemoveMessage(
 // message's group ID.
 // It passes on a collection of all purged messages.
 func (t *Tracker) PurgeGroup(
-	_ context.Context,
+	_ *flow.Lifetime,
 	hc flow.HandlerContext[*models.SqsMessage, []*models.SqsMessage],
 	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[[]*models.SqsMessage] {
 
@@ -107,7 +107,7 @@ func (t *Tracker) PurgeGroup(
 }
 
 func (t *Tracker) GetMessageById(
-	_ context.Context,
+	_ *flow.Lifetime,
 	hc flow.HandlerContext[string, *models.SqsMessage],
 	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
 
@@ -121,7 +121,7 @@ func (t *Tracker) GetMessageById(
 }
 
 func (t *Tracker) GetAllMessages(
-	_ context.Context,
+	_ *flow.Lifetime,
 	hc flow.HandlerContext[struct{}, *models.SqsMessage],
 	msg *flow.Message[struct{}]) *flow.HandlerResult[*models.SqsMessage] {
 
@@ -138,7 +138,7 @@ func (t *Tracker) GetAllMessages(
 // so that the purge handler can purge the whole group from the tracker and the messages can have
 // their visibilities reset.
 func (t *Tracker) AddProcessAttempt(
-	_ context.Context,
+	_ *flow.Lifetime,
 	hc flow.HandlerContext[string, *models.SqsMessage],
 	msg *flow.Message[string]) *flow.HandlerResult[*models.SqsMessage] {
 
@@ -159,7 +159,7 @@ func (t *Tracker) AddProcessAttempt(
 }
 
 func (t *Tracker) SetMessageVisibility(
-	_ context.Context,
+	_ *flow.Lifetime,
 	_ flow.EndHandlerContext[*models.SqsMessage],
 	msg *flow.Message[*models.SqsMessage]) *flow.EndHandlerResult {
 

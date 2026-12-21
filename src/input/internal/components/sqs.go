@@ -52,9 +52,13 @@ func (c *SqsClient) GetQueueVisibilityTimeout(ctx context.Context) (int, error) 
 }
 
 func (c *SqsClient) ReceiveMessages(
-	ctx context.Context,
+	lifetime *flow.Lifetime,
 	hc flow.HandlerContext[struct{}, *models.SqsMessage],
 	msgs []*flow.Message[struct{}]) []*flow.HandlerResult[*models.SqsMessage] {
+
+	if lifetime.IsStopping() || lifetime.IsStopped() {
+		return nil
+	}
 
 	// Get a batch of messages from the queue
 	req := sqs.ReceiveMessageInput{
@@ -69,9 +73,11 @@ func (c *SqsClient) ReceiveMessages(
 		WaitTimeSeconds: maxWaitTime,
 	}
 
-	res, err := c.client.ReceiveMessage(ctx, &req)
-	if err != nil {
-		// Return all failures if the request failed for some reason
+	res, err := c.client.ReceiveMessage(lifetime.StoppingContext, &req)
+	if err != nil && lifetime.StoppingContext.Err() != nil {
+		// The application is shutting down, kill the flow prematurely as we haven't created any new work yet
+		return nil
+	} else if err != nil {
 		return hc.Errors(msgs, err)
 	}
 
@@ -93,7 +99,7 @@ func (c *SqsClient) ReceiveMessages(
 }
 
 func (c *SqsClient) DeleteMessages(
-	ctx context.Context,
+	lifetime *flow.Lifetime,
 	hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
 	msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage] {
 
@@ -116,7 +122,7 @@ func (c *SqsClient) DeleteMessages(
 		req.Entries[i] = entry
 	}
 
-	res, err := c.client.DeleteMessageBatch(ctx, &req)
+	res, err := c.client.DeleteMessageBatch(lifetime.StoppedContext, &req)
 	if err != nil {
 		return hc.Errors(msgs, err)
 	}
@@ -138,7 +144,7 @@ func (c *SqsClient) DeleteMessages(
 }
 
 func (c *SqsClient) SetMessageVisibility(
-	ctx context.Context,
+	lifetime *flow.Lifetime,
 	hc flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
 	msgs []*flow.Message[*models.SqsMessage]) []*flow.HandlerResult[*models.SqsMessage] {
 
@@ -154,7 +160,7 @@ func (c *SqsClient) SetMessageVisibility(
 		requests = append(requests, request)
 	}
 
-	res, err := c.setVisibility(ctx, requests, c.conf.VisibilityTimeoutSeconds)
+	res, err := c.setVisibility(lifetime, requests, c.conf.VisibilityTimeoutSeconds)
 	if err != nil {
 		return hc.Errors(msgs, err)
 	}
@@ -180,7 +186,7 @@ func (c *SqsClient) SetMessageVisibility(
 }
 
 func (c *SqsClient) ResetMessageVisibility(
-	ctx context.Context,
+	lifetime *flow.Lifetime,
 	hc flow.EndHandlerContext[*models.SqsMessage],
 	msgs []*flow.Message[*models.SqsMessage]) []*flow.EndHandlerResult {
 
@@ -195,7 +201,7 @@ func (c *SqsClient) ResetMessageVisibility(
 		request := v.Value()
 		requests = append(requests, request)
 	}
-	res, err := c.setVisibility(ctx, requests, 0)
+	res, err := c.setVisibility(lifetime, requests, 0)
 	if err != nil {
 		return hc.Errors(msgs, err)
 	}
@@ -216,7 +222,7 @@ func (c *SqsClient) ResetMessageVisibility(
 // effort attempt at setting their visibility to 0. Failures are ignored.
 // Passes on empty messages to the receive flow for receiving new messages.
 func (c *SqsClient) ResetGroupVisibility(
-	ctx context.Context,
+	lifetime *flow.Lifetime,
 	hc flow.HandlerContext[[]*models.SqsMessage, struct{}],
 	msg *flow.Message[[]*models.SqsMessage]) *flow.HandlerResult[struct{}] {
 
@@ -229,7 +235,7 @@ func (c *SqsClient) ResetGroupVisibility(
 
 	chunks := slices.Chunk(requests, 10)
 	for v := range chunks {
-		_, err := c.setVisibility(ctx, v, 0)
+		_, err := c.setVisibility(lifetime, v, 0)
 		if err != nil {
 			// Context cancelled, return the error
 			return hc.Error(msg, err)
@@ -241,7 +247,7 @@ func (c *SqsClient) ResetGroupVisibility(
 }
 
 func (c *SqsClient) setVisibility(
-	ctx context.Context,
+	lifetime *flow.Lifetime,
 	msgs []*models.SqsMessage,
 	visibilityDeadline int) (*sqs.ChangeMessageVisibilityBatchOutput, error) {
 
@@ -259,6 +265,6 @@ func (c *SqsClient) setVisibility(
 		req.Entries = append(req.Entries, entry)
 	}
 
-	res, err := c.client.ChangeMessageVisibilityBatch(ctx, &req)
+	res, err := c.client.ChangeMessageVisibilityBatch(lifetime.StoppedContext, &req)
 	return res, err
 }

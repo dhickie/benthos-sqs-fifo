@@ -1,7 +1,6 @@
 package components
 
 import (
-	"context"
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"time"
@@ -21,7 +20,7 @@ func NewRefresher(visibilityDeadlineSeconds int) *Refresher {
 }
 
 func (r *Refresher) CheckDeadline(
-	_ context.Context,
+	_ *flow.Lifetime,
 	c flow.HandlerContext[*models.SqsMessage, *models.SqsMessage],
 	msg *flow.Message[*models.SqsMessage]) *flow.HandlerResult[*models.SqsMessage] {
 
