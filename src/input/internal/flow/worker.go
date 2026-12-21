@@ -67,15 +67,15 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 					// Send the results to the correct pipes for that flow (in the case of split handlers)
 					p.appWg.Add(len(v.results))
 					for _, w := range v.results {
-						if pipe, ok := o[w.flowName]; !ok {
+						if pipe, ok := o[w.FlowName]; !ok {
 							p.logger.Error(
 								"Split handler attempted to trigger non-existqnt flow",
 								"handlerName",
 								h.name,
 								"requestedFlow",
-								w.flowName)
+								w.FlowName)
 						} else {
-							pipe.send(p.lifetime.StoppedContext, w.value)
+							pipe.send(p.lifetime.StoppedContext, w.Value)
 						}
 					}
 				} else if p.lifetime.StoppedContext.Err() != nil { // Was the context cancelled?

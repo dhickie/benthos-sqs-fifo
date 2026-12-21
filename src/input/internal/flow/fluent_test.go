@@ -35,7 +35,7 @@ func TestFluentApi_CanCreateSimpleHandler(t *testing.T) {
 	assert.Equal(t, n, h.name)
 	assert.Len(t, result, 1)
 	assert.Equal(t, in[0].id, result[0].id)
-	assert.Equal(t, []ResultValue{{value: expectedOut, flowName: hCtx.currentFlow}}, result[0].results)
+	assert.Equal(t, []ResultValue{{Value: expectedOut, FlowName: hCtx.currentFlow}}, result[0].results)
 	assert.NoError(t, result[0].err)
 }
 
@@ -65,7 +65,7 @@ func TestFluentApi_CanCreateBatchHandler(t *testing.T) {
 	assert.Len(t, result, 3)
 	for i := range in {
 		assert.Equal(t, in[i].id, result[i].id)
-		assert.Equal(t, []ResultValue{{value: expectedOut[i], flowName: hCtx.currentFlow}}, result[i].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut[i], FlowName: hCtx.currentFlow}}, result[i].results)
 		assert.NoError(t, result[i].err)
 	}
 }

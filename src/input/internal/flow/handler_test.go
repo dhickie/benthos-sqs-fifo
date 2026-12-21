@@ -75,7 +75,7 @@ func TestHandle_PassesMultipleValuesCorrectly(t *testing.T) {
 
 	// Assert
 	for i, v := range result {
-		conv, ok := v.results[0].value.(string)
+		conv, ok := v.results[0].Value.(string)
 		assert.True(t, ok)
 		assert.Equal(t, expectedOut[i], conv)
 	}
@@ -199,7 +199,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_WithNoError(t 
 	// Assert
 	assert.Len(t, result, 1)
 	assert.Equal(t, in[0].id, result[0].id)
-	assert.Equal(t, []ResultValue{{value: expectedOut, flowName: hCtx.currentFlow}}, result[0].results)
+	assert.Equal(t, []ResultValue{{Value: expectedOut, FlowName: hCtx.currentFlow}}, result[0].results)
 	assert.NoError(t, result[0].err)
 }
 
@@ -221,8 +221,8 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_AndMultipleRes
 	assert.NoError(t, result[0].err)
 	assert.Len(t, result[0].results, 2)
 	for i, v := range result[0].results {
-		assert.Equal(t, hCtx.currentFlow, v.flowName)
-		assert.Equal(t, expectedOut[i], v.value)
+		assert.Equal(t, hCtx.currentFlow, v.FlowName)
+		assert.Equal(t, expectedOut[i], v.Value)
 	}
 }
 
@@ -265,7 +265,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithNoErr
 	assert.Len(t, result, 5)
 	for i, v := range result {
 		assert.Equal(t, in[i].id, v.id)
-		assert.Equal(t, []ResultValue{{value: expectedOut[i], flowName: hCtx.currentFlow}}, v.results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut[i], FlowName: hCtx.currentFlow}}, v.results)
 		assert.NoError(t, v.err)
 	}
 }
@@ -326,7 +326,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithParti
 	for i := range 2 {
 		assert.Equal(t, in[i+2].id, result[i+2].id)
 		assert.NoError(t, result[i+2].err)
-		assert.Equal(t, []ResultValue{{value: expectedOut[i], flowName: hCtx.currentFlow}}, result[i+2].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut[i], FlowName: hCtx.currentFlow}}, result[i+2].results)
 	}
 }
 
@@ -354,12 +354,12 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithNoError
 	assert.Len(t, result1, 1)
 	assert.Equal(t, in1[0].id, result1[0].id)
 	assert.NoError(t, result1[0].err)
-	assert.Equal(t, []ResultValue{{value: expectedOut1, flowName: "integers"}}, result1[0].results)
+	assert.Equal(t, []ResultValue{{Value: expectedOut1, FlowName: "integers"}}, result1[0].results)
 
 	assert.Len(t, result2, 1)
 	assert.Equal(t, in2[0].id, result2[0].id)
 	assert.NoError(t, result2[0].err)
-	assert.Equal(t, []ResultValue{{value: expectedOut2, flowName: "strings"}}, result2[0].results)
+	assert.Equal(t, []ResultValue{{Value: expectedOut2, FlowName: "strings"}}, result2[0].results)
 }
 
 func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithError(t *testing.T) {
@@ -423,14 +423,14 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithNo
 	assert.Len(t, result1, 5)
 	for i := range in1 {
 		assert.Equal(t, in1[i].id, result1[i].id)
-		assert.Equal(t, []ResultValue{{value: expectedOut1[i], flowName: "integers"}}, result1[i].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut1[i], FlowName: "integers"}}, result1[i].results)
 		assert.NoError(t, result1[i].err)
 	}
 
 	assert.Len(t, result2, 5)
 	for i := range in2 {
 		assert.Equal(t, in2[i].id, result2[i].id)
-		assert.Equal(t, []ResultValue{{value: expectedOut2[i], flowName: "strings"}}, result2[i].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut2[i], FlowName: "strings"}}, result2[i].results)
 		assert.NoError(t, result2[i].err)
 	}
 }
@@ -521,7 +521,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithPa
 	for i := range 2 {
 		assert.Equal(t, in1[i+2].id, result1[i+2].id)
 		assert.NoError(t, result1[i+2].err)
-		assert.Equal(t, []ResultValue{{value: expectedOut1[i], flowName: "integers"}}, result1[i+2].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut1[i], FlowName: "integers"}}, result1[i+2].results)
 	}
 
 	assert.Len(t, result2, 4)
@@ -533,7 +533,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithPa
 	for i := range 2 {
 		assert.Equal(t, in2[i+2].id, result2[i+2].id)
 		assert.NoError(t, result2[i+2].err)
-		assert.Equal(t, []ResultValue{{value: expectedOut2[i], flowName: "strings"}}, result2[i+2].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut2[i], FlowName: "strings"}}, result2[i+2].results)
 	}
 }
 
@@ -574,8 +574,8 @@ func testValue[Tin any, Tout any](t *testing.T, values map[reflect.Type]any) {
 	assert.Equal(t, in[0].id, output[0].id)
 	assert.NoError(t, output[0].err)
 	assert.Len(t, output[0].results, 1)
-	assert.Equal(t, hCtx.currentFlow, output[0].results[0].flowName)
-	oConv, ok := output[0].results[0].value.(Tout)
+	assert.Equal(t, hCtx.currentFlow, output[0].results[0].FlowName)
+	oConv, ok := output[0].results[0].Value.(Tout)
 	assert.True(t, ok)
 	if reflect.TypeFor[Tout]().Kind() != reflect.Func {
 		assert.True(t, reflect.DeepEqual(expectedOutput, oConv))
