@@ -104,9 +104,9 @@ func (c *SqsClient) DeleteMessages(
 	msgs []*flow.Message[models.SqsMessage]) []*flow.HandlerResult[models.SqsMessage] {
 
 	// Build a map of SQS message IDs to message objects for lookup later
-	msgMap := make(map[*string]*flow.Message[models.SqsMessage])
+	msgMap := make(map[string]*flow.Message[models.SqsMessage])
 	for _, v := range msgs {
-		msgMap[v.Value().Msg.MessageId] = v
+		msgMap[*v.Value().Msg.MessageId] = v
 	}
 
 	// Make the request to delete the messages
@@ -130,13 +130,13 @@ func (c *SqsClient) DeleteMessages(
 	// Build the handler result objects based on successful and unsuccessful deletes
 	results := make([]*flow.HandlerResult[models.SqsMessage], 0, len(msgs))
 	for _, v := range res.Successful {
-		inputMsg := msgMap[v.Id]
+		inputMsg := msgMap[*v.Id]
 		sqsMsg := inputMsg.Value()
 		results = append(results, hc.Success(inputMsg, sqsMsg))
 	}
 
 	for _, v := range res.Failed {
-		inputMsg := msgMap[v.Id]
+		inputMsg := msgMap[*v.Id]
 		err := errors.New(*v.Message)
 		results = append(results, hc.Error(inputMsg, err))
 	}
@@ -150,9 +150,9 @@ func (c *SqsClient) SetMessageVisibility(
 	msgs []*flow.Message[models.SqsMessage]) []*flow.HandlerResult[models.SqsMessage] {
 
 	// Build a map of SQS message IDs to message objects for lookup later
-	msgMap := make(map[*string]*flow.Message[models.SqsMessage])
+	msgMap := make(map[string]*flow.Message[models.SqsMessage])
 	for _, v := range msgs {
-		msgMap[v.Value().Msg.MessageId] = v
+		msgMap[*v.Value().Msg.MessageId] = v
 	}
 
 	requests := make([]models.SqsMessage, 0, len(msgs))
@@ -169,7 +169,7 @@ func (c *SqsClient) SetMessageVisibility(
 	// Build the handler result objects based on successful and unsuccessful deletes
 	results := make([]*flow.HandlerResult[models.SqsMessage], 0, len(msgs))
 	for _, v := range res.Successful {
-		inputMsg := msgMap[v.Id]
+		inputMsg := msgMap[*v.Id]
 		sqsMsg := inputMsg.Value()
 		newDeadlineDuration := time.Duration(c.conf.VisibilityTimeoutSeconds) * time.Second
 		sqsMsg.Deadline = time.Now().Add(newDeadlineDuration)
@@ -178,7 +178,7 @@ func (c *SqsClient) SetMessageVisibility(
 	}
 
 	for _, v := range res.Failed {
-		inputMsg := msgMap[v.Id]
+		inputMsg := msgMap[*v.Id]
 		err := errors.New(*v.Message)
 		result := hc.Error(inputMsg, err)
 		results = append(results, result)
@@ -193,9 +193,9 @@ func (c *SqsClient) ResetMessageVisibility(
 	msgs []*flow.Message[models.SqsMessage]) []*flow.EndHandlerResult {
 
 	// Build a map of SQS message IDs to message objects for lookup later
-	msgMap := make(map[*string]*flow.Message[models.SqsMessage])
+	msgMap := make(map[string]*flow.Message[models.SqsMessage])
 	for _, v := range msgs {
-		msgMap[v.Value().Msg.MessageId] = v
+		msgMap[*v.Value().Msg.MessageId] = v
 	}
 
 	requests := make([]models.SqsMessage, 0, len(msgs))
@@ -211,7 +211,7 @@ func (c *SqsClient) ResetMessageVisibility(
 	// Build the handler result for the ones which failed
 	results := make([]*flow.EndHandlerResult, 0, len(res.Failed))
 	for _, v := range res.Failed {
-		inputMsg := msgMap[v.Id]
+		inputMsg := msgMap[*v.Id]
 		err := errors.New(*v.Message)
 		result := hc.Error(inputMsg, err)
 		results = append(results, result)
