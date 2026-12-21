@@ -103,8 +103,6 @@ func createStressTestInput() *SqsFifoInput {
 		QueueUrl:                 "",
 		BaseEndpoint:             "",
 		VisibilityTimeoutSeconds: 30,
-		MinReceiveBatchSize:      5,
-		MaxReceiveBatchSize:      10,
 		MaxInFlightMessages:      30,
 		MaxProcessingAttempts:    3,
 		MaxPendingAcks:           10,

@@ -65,7 +65,7 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 	receiveMsgsFlow := flow.Flow[struct{}]("receiveMessages").
 		WithHandler(
 			flow.Handler[struct{}, models.SqsMessage]("sqsReceiveMessages").
-				WithBatching(maxReceiveBatchSize, time.Millisecond).
+				WithBatching(maxReceiveBatchSize, time.Second).
 				WithRetryPeriod(time.Duration(0)). // We use long polling so retry immediately
 				WithHandleFunc(client.ReceiveMessages),
 		).

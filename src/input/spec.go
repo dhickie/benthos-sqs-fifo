@@ -16,8 +16,6 @@ const (
 	confFieldUrl                   = "url"
 	confFieldRegion                = "region"
 	confFieldBaseEndpoint          = "base_endpoint"
-	confFieldMinReceiveBatchSize   = "min_receive_batch_size"
-	confFieldMaxReceiveBatchSize   = "max_receive_batch_size"
 	confFieldMaxInFlightMessages   = "max_in_flight_messages"
 	confFieldMaxProcessingAttempts = "max_processing_attempts"
 	confFieldMaxPendingAcks        = "max_pending_acknowledgements"
@@ -40,12 +38,6 @@ func inputConfigFromConnectConfig(cConfig *service.ParsedConfig) (*models.InputC
 	conf.BaseEndpoint = baseEndpoint.String()
 
 	if conf.Region, err = cConfig.FieldString(confFieldRegion); err != nil {
-		return nil, err
-	}
-	if conf.MinReceiveBatchSize, err = cConfig.FieldInt(confFieldMinReceiveBatchSize); err != nil {
-		return nil, err
-	}
-	if conf.MaxReceiveBatchSize, err = cConfig.FieldInt(confFieldMaxReceiveBatchSize); err != nil {
 		return nil, err
 	}
 	if conf.MaxInFlightMessages, err = cConfig.FieldInt(confFieldMaxInFlightMessages); err != nil {
@@ -94,16 +86,6 @@ func sqsFifoInputSpec() *service.ConfigSpec {
 				Description("The base URL to use when connecting to AWS. Set this to connect to local mocking services like LocalStack and Floci").
 				ShortDescription("The base URL to use when connecting to AWS.").
 				Default("").
-				Advanced(),
-			service.NewIntField(confFieldMinReceiveBatchSize).
-				Description("The minimum batch size to use when receiving new messages. There must be at least this much free space in the buffer of in-flight messages before any attempt is made to fetch more.").
-				ShortDescription("The minimum batch size to use when receiving new messages.").
-				Default(5).
-				Advanced(),
-			service.NewIntField(confFieldMaxReceiveBatchSize).
-				Description("The maximum batch size to use when receiving new messages. Must be a value between 1 and 10.").
-				ShortDescription("The maximum batch size to use when receiving new messages.").
-				Default(10).
 				Advanced(),
 			service.NewIntField(confFieldMaxInFlightMessages).
 				Description("The maximum number of messages that can be in-flight concurrently. A message is considered in-flight as soon as it is received from the queue and has not yet been deleted.").

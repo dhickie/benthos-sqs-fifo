@@ -54,8 +54,6 @@ func createIntegrationTestInput(t *testing.T, aconf *awssdk.Config) *SqsFifoInpu
 		Region:                   Region,
 		BaseEndpoint:             BaseEndpoint,
 		VisibilityTimeoutSeconds: VisibilityTimeoutSeconds,
-		MinReceiveBatchSize:      MinReceiveBatchSize,
-		MaxReceiveBatchSize:      MaxReceiveBatchSize,
 		MaxInFlightMessages:      MaxInFlightMessages,
 		MaxProcessingAttempts:    MaxProcessingAttempts,
 		MaxPendingAcks:           MaxPendingAcks,
