@@ -7,13 +7,10 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/test"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/mocks"
 	"errors"
-	"strconv"
 	"testing"
 
-	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,8 +42,7 @@ func TestConnectionTest_SetsVisibilityTimeout(t *testing.T) {
 func TestConnectionTest_ReturnsFailure_IfSqsCallFails(t *testing.T) {
 	// Arrange
 	setupSqs := func(client *mocks.MockSqsClient) {
-		client.On("GetQueueAttributes", mock.Anything, mock.Anything, mock.Anything).Unset()
-		client.On("GetQueueAttributes", mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("fail"))
+		client.SetQueueAttributesResponse(nil, errors.New("fail"))
 	}
 	input := createInput(t, nil, setupSqs)
 
@@ -65,14 +61,8 @@ func TestConnect_BuildsApp_AndStartsProcessingAcks(t *testing.T) {
 		config.MaxInFlightMessages = 2
 	}
 	msgs := test.CreateRawMessages(1, 2)
-	sqsOutput := &sqs.ReceiveMessageOutput{
-		Messages: msgs,
-	}
 	setupSqs := func(client *mocks.MockSqsClient) {
-		// Return two messages from the same group, so we can check that the first message has been acked
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(sqsOutput, nil).Once()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(client.EmptyReceiveOutput(), nil)
+		client.SetMessages(msgs)
 	}
 	input := createInput(t, setupConf, setupSqs)
 	t.Cleanup(func() {
@@ -114,14 +104,8 @@ func TestConnect_BuildsApp_AndStartsProcessingNacks(t *testing.T) {
 		config.MaxProcessingAttempts = 1
 	}
 	msgs := test.CreateRawMessages(2, 2)
-	sqsOutput := &sqs.ReceiveMessageOutput{
-		Messages: msgs,
-	}
 	setupSqs := func(client *mocks.MockSqsClient) {
-		// Return two messages from the same group, so we can check that the first message has been acked
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(sqsOutput, nil).Once()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(client.EmptyReceiveOutput(), nil)
+		client.SetMessages(msgs)
 	}
 	input := createInput(t, setupConf, setupSqs)
 	t.Cleanup(func() {
@@ -149,9 +133,6 @@ func TestConnect_BuildsApp_AndStartsProcessingNacks(t *testing.T) {
 func TestNext_GetsMessagesWithExpectedMetadata(t *testing.T) {
 	// Arrange
 	msgs := test.CreateRawMessages(1, 1)
-	sqsOutput := &sqs.ReceiveMessageOutput{
-		Messages: msgs,
-	}
 	msgs[0].Attributes[attKeyReceiveCount] = "1"
 	testAttributeDataType := "string"
 	testAttributeName := "testAttribute"
@@ -164,10 +145,7 @@ func TestNext_GetsMessagesWithExpectedMetadata(t *testing.T) {
 	msgs[0].MessageAttributes = attributes
 
 	setupSqs := func(client *mocks.MockSqsClient) {
-		// Return two messages from the same group, so we can check that the first message has been acked
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Unset()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(sqsOutput, nil).Once()
-		client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Return(client.EmptyReceiveOutput(), nil)
+		client.SetMessages(msgs)
 	}
 	input := createInput(t, nil, setupSqs)
 	defer input.Close(t.Context())
@@ -204,67 +182,7 @@ func createInput(t *testing.T, confFunc func(*models.InputConfig), sqsFunc func(
 		confFunc(config)
 	}
 
-	var rCall *mock.Call
-	rCallback := func(args mock.Arguments) {
-		params := args.Get(1).(*sqs.ReceiveMessageInput)
-		n := params.MaxNumberOfMessages
-		nextMsgs := test.CreateRawMessages(1, int(n))
-		output := &sqs.ReceiveMessageOutput{
-			Messages: nextMsgs,
-		}
-		rCall.ReturnArguments = mock.Arguments{output, nil}
-	}
-
-	var dCall *mock.Call
-	dCallback := func(args mock.Arguments) {
-		input := args.Get(1).(*sqs.DeleteMessageBatchInput)
-		n := len(input.Entries)
-
-		successful := make([]types.DeleteMessageBatchResultEntry, 0, n)
-		for _, v := range input.Entries {
-			result := types.DeleteMessageBatchResultEntry{
-				Id: v.Id,
-			}
-			successful = append(successful, result)
-		}
-		output := &sqs.DeleteMessageBatchOutput{
-			Successful: successful,
-			Failed:     make([]types.BatchResultErrorEntry, 0),
-		}
-
-		dCall.ReturnArguments = mock.Arguments{output, nil}
-	}
-
-	var vCall *mock.Call
-	vCallback := func(args mock.Arguments) {
-		input := args.Get(1).(*sqs.ChangeMessageVisibilityBatchInput)
-		n := len(input.Entries)
-
-		successful := make([]types.ChangeMessageVisibilityBatchResultEntry, 0, n)
-		for _, v := range input.Entries {
-			result := types.ChangeMessageVisibilityBatchResultEntry{
-				Id: v.Id,
-			}
-			successful = append(successful, result)
-		}
-		output := &sqs.ChangeMessageVisibilityBatchOutput{
-			Successful: successful,
-			Failed:     make([]types.BatchResultErrorEntry, 0),
-		}
-
-		vCall.ReturnArguments = mock.Arguments{output, nil}
-	}
-	getQueueAttributesResult := &sqs.GetQueueAttributesOutput{
-		Attributes: make(map[string]string),
-	}
-	getQueueAttributesResult.Attributes[string(types.QueueAttributeNameVisibilityTimeout)] = strconv.Itoa(30)
-
-	client := new(mocks.MockSqsClient)
-	rCall = client.On("ReceiveMessage", mock.Anything, mock.Anything, mock.Anything).Run(rCallback).Return(nil, nil)
-	dCall = client.On("DeleteMessageBatch", mock.Anything, mock.Anything, mock.Anything).Run(dCallback).Return(nil, nil)
-	vCall = client.On("ChangeMessageVisibilityBatch", mock.Anything, mock.Anything, mock.Anything).Run(vCallback).Return(nil, nil)
-	client.On("GetQueueAttributes", mock.Anything, mock.Anything, mock.Anything).Return(getQueueAttributesResult, nil)
-
+	client := mocks.NewMockSqsClient()
 	if sqsFunc != nil {
 		sqsFunc(client)
 	}
