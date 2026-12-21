@@ -62,7 +62,6 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 
 	// Define the flows
 	// TODO - configure logger
-	// TODO - put receiving in its own component
 	receiveMsgsFlow := flow.Flow[struct{}]("receiveMessages").
 		WithHandler(
 			flow.Handler[struct{}, models.SqsMessage]("sqsReceiveMessages").
@@ -144,9 +143,15 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 		)
 
 	// Define components
-	maxSqsConcurrency := (conf.MaxInFlightMessages / maxSqsBatchSize) + 1
+	maxReceiverConcurrency := (conf.MaxInFlightMessages / maxReceiveBatchSize) + 1
+	maxAckConcurrency := (conf.MaxInFlightMessages / maxAckBatchSize) + 1
+
+	// Receiving has its own component to prevent long polling from clogging up the worker pool
+	sqsReceiverComponent := flow.Component("sqsReceiver").
+		WithConcurrency(maxReceiverConcurrency).
+		WithHandlers("sqsReceiveMessages")
 	sqsComponent := flow.Component("sqsClient").
-		WithConcurrency(maxSqsConcurrency).
+		WithConcurrency(maxAckConcurrency).
 		WithHandlers(
 			"sqsReceiveMessages",
 			"sqsDeleteMessage",
@@ -178,7 +183,7 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 		WithFlow(nackFlow).
 		WithFlow(refreshFlow).
 		WithStopFlow(struct{}{}, stopFlow).
-		WithComponents(sqsComponent, refresherComponent, trackerComponent)
+		WithComponents(sqsReceiverComponent, sqsComponent, refresherComponent, trackerComponent)
 
 	return &SqsFifoInput{
 		conf: conf,
