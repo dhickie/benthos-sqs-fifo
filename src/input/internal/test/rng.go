@@ -3,29 +3,38 @@ package test
 import (
 	"math"
 	"math/rand/v2"
+	"sync"
 	"time"
 )
 
 // Rng is a helper struct for generating random values in tests
 type Rng struct {
-	rng *rand.Rand
+	lock sync.Mutex
+	rng  *rand.Rand
 }
 
 // NewRng returns a new Rng instance using the specified seed.
 // Providing a value of 0 uses the current time as the seed.
 func NewRng(seed int64) *Rng {
 	return &Rng{
-		rng: rand.New(newTestSource(seed)),
+		lock: sync.Mutex{},
+		rng:  rand.New(newTestSource(seed)),
 	}
 }
 
 // RandRange returns a new integer within the specified range, inclusive
 func (r *Rng) RandRange(min, max int) int {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+
 	return min + r.rng.IntN(max-min)
 }
 
 // RandFloatRange returns a 32-bit float with the specified number of decimals
 func (r *Rng) RandFloatRange(min, max, decimals int) float32 {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+
 	m := int(math.Pow(10, float64(decimals)))
 	mMin := m * min
 	mMax := m * max
@@ -35,6 +44,9 @@ func (r *Rng) RandFloatRange(min, max, decimals int) float32 {
 
 // RandBool returns a random boolean value
 func (r *Rng) RandBool() bool {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+
 	n := r.RandRange(0, 1)
 	if n == 1 {
 		return true

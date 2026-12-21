@@ -26,7 +26,6 @@ const (
 )
 
 var testData []types.Message
-var nextMessageIndex int = 0
 var rng = test.NewRng(RandSeed)
 
 func TestInput_UnderHighLoad(t *testing.T) {
