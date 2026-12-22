@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 )
@@ -19,8 +20,11 @@ type MockSqsClient struct {
 
 	receiveMessageCallback func(context.Context, *sqs.ReceiveMessageInput, ...func(*sqs.Options))
 
-	attributes         map[string]string
-	queueAttributesErr error
+	attributes map[string]string
+
+	queueAttributesErr         error
+	deleteMessagBatchErr       error
+	changeMessageVisibilityErr error
 
 	msgs     []types.Message
 	msgsLock sync.Mutex
@@ -44,6 +48,10 @@ func (m *MockSqsClient) SimulateLatency(min, max int) {
 func (m *MockSqsClient) SetQueueAttributesResponse(att map[string]string, err error) {
 	m.attributes = att
 	m.queueAttributesErr = err
+}
+
+func (m *MockSqsClient) SetDeleteMessageBatchError(err error) {
+	m.deleteMessagBatchErr = err
 }
 
 func (m *MockSqsClient) SetMessages(msgs []types.Message) {
@@ -99,38 +107,56 @@ func (m *MockSqsClient) ReceiveMessage(ctx context.Context, params *sqs.ReceiveM
 }
 
 func (m *MockSqsClient) DeleteMessageBatch(ctx context.Context, params *sqs.DeleteMessageBatchInput, optFns ...func(*sqs.Options)) (*sqs.DeleteMessageBatchOutput, error) {
-	results := make([]types.DeleteMessageBatchResultEntry, 0, len(params.Entries))
+	successes := make([]types.DeleteMessageBatchResultEntry, 0, len(params.Entries))
+	errors := make([]types.BatchResultErrorEntry, 0)
 
 	for _, v := range params.Entries {
-		result := types.DeleteMessageBatchResultEntry{
-			Id: v.Id,
+		if m.deleteMessagBatchErr == nil {
+			result := types.DeleteMessageBatchResultEntry{
+				Id: v.Id,
+			}
+			successes = append(successes, result)
+		} else {
+			result := types.BatchResultErrorEntry{
+				Id:      aws.String(*v.Id),
+				Message: aws.String(m.deleteMessagBatchErr.Error()),
+			}
+			errors = append(errors, result)
 		}
-		results = append(results, result)
 	}
 
 	m.simulateLatencyMaybe(ctx)
 
 	return &sqs.DeleteMessageBatchOutput{
-		Successful: results,
-		Failed:     make([]types.BatchResultErrorEntry, 0),
+		Successful: successes,
+		Failed:     errors,
 	}, nil
 }
 
 func (m *MockSqsClient) ChangeMessageVisibilityBatch(ctx context.Context, params *sqs.ChangeMessageVisibilityBatchInput, optFns ...func(*sqs.Options)) (*sqs.ChangeMessageVisibilityBatchOutput, error) {
-	results := make([]types.ChangeMessageVisibilityBatchResultEntry, 0, len(params.Entries))
+	successes := make([]types.ChangeMessageVisibilityBatchResultEntry, 0)
+	errors := make([]types.BatchResultErrorEntry, 0)
 
 	for _, v := range params.Entries {
-		result := types.ChangeMessageVisibilityBatchResultEntry{
-			Id: v.Id,
+		if m.changeMessageVisibilityErr == nil {
+			result := types.ChangeMessageVisibilityBatchResultEntry{
+				Id: v.Id,
+			}
+			successes = append(successes, result)
+		} else {
+			result := types.BatchResultErrorEntry{
+				Id:      aws.String(*v.Id),
+				Message: aws.String(m.changeMessageVisibilityErr.Error()),
+			}
+			errors = append(errors, result)
 		}
-		results = append(results, result)
 	}
 
 	m.simulateLatencyMaybe(ctx)
 
 	return &sqs.ChangeMessageVisibilityBatchOutput{
-		Successful: results,
-		Failed:     make([]types.BatchResultErrorEntry, 0),
+		Successful: successes,
+		Failed:     errors,
 	}, nil
 }
 

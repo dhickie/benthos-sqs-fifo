@@ -21,9 +21,8 @@ func CreateMessages(nGroups, nMsgs int) []*models.SqsMessage {
 	}
 
 	for range nMsgs {
-		msgId := uuid.NewV4().String()
-
 		for j := range nGroups {
+			msgId := uuid.New().String()
 			gId := gIds[j]
 			receiptHandle := uuid.New().String()
 			rawMsg := createRawMessage(msgId, gId, receiptHandle)
@@ -43,9 +42,8 @@ func CreateRawMessages(nGroups, nMsgs int) []types.Message {
 	}
 
 	for range nMsgs {
-		msgId := uuid.NewV4().String()
-
 		for j := range nGroups {
+			msgId := uuid.New().String()
 			gId := gIds[j]
 			receiptHandle := uuid.New().String()
 			rawMsg := createRawMessage(msgId, gId, receiptHandle)

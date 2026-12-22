@@ -6,13 +6,14 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/mocks"
+	"errors"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/stretchr/testify/assert"
 )
 
-func TestSqsClient_ReturnsMessagesFetchedFromSqsAsSuccesses(t *testing.T) {
+func TestReceiveMessages_ReturnsMessagesFetchedFromSqsAsSuccesses(t *testing.T) {
 	// Arrange
 	msgs := test.CreateRawMessages(2, 1)
 	rawClient := mocks.NewMockSqsClient()
@@ -22,7 +23,7 @@ func TestSqsClient_ReturnsMessagesFetchedFromSqsAsSuccesses(t *testing.T) {
 
 	lifetime := flow.NewLifetime(t.Context())
 	hc := flow.NewHandlerContext[struct{}, models.SqsMessage]("", "")
-	input := CreateInput(2)
+	input := CreateReceiveInput(2)
 
 	client := NewSqsClient(rawClient, config)
 
@@ -40,7 +41,7 @@ func TestSqsClient_ReturnsMessagesFetchedFromSqsAsSuccesses(t *testing.T) {
 	}
 }
 
-func TestSqsClient_ReturnsUnavailableMessagesAsErrors(t *testing.T) {
+func TestReceiveMessages_ReturnsUnavailableMessagesAsErrors(t *testing.T) {
 	// Arrange
 	msgs := test.CreateRawMessages(2, 1)
 	rawClient := mocks.NewMockSqsClient()
@@ -50,7 +51,7 @@ func TestSqsClient_ReturnsUnavailableMessagesAsErrors(t *testing.T) {
 
 	lifetime := flow.NewLifetime(t.Context())
 	hc := flow.NewHandlerContext[struct{}, models.SqsMessage]("", "")
-	input := CreateInput(3)
+	input := CreateReceiveInput(3)
 
 	client := NewSqsClient(rawClient, config)
 
@@ -63,7 +64,7 @@ func TestSqsClient_ReturnsUnavailableMessagesAsErrors(t *testing.T) {
 	assert.Error(t, res[2].Error())
 }
 
-func TestSqsClient_ReturnsNil_IfAppIsStopping(t *testing.T) {
+func TestReceiveMessages_ReturnsNil_IfAppIsStopping(t *testing.T) {
 	// Arrange
 	msgs := test.CreateRawMessages(1, 1)
 	rawClient := mocks.NewMockSqsClient()
@@ -74,7 +75,7 @@ func TestSqsClient_ReturnsNil_IfAppIsStopping(t *testing.T) {
 	lifetime := flow.NewLifetime(t.Context())
 	lifetime.SetStopping()
 	hc := flow.NewHandlerContext[struct{}, models.SqsMessage]("", "")
-	input := CreateInput(1)
+	input := CreateReceiveInput(1)
 
 	client := NewSqsClient(rawClient, config)
 
@@ -85,7 +86,7 @@ func TestSqsClient_ReturnsNil_IfAppIsStopping(t *testing.T) {
 	assert.Nil(t, res)
 }
 
-func TestSqsClient_ReturnsNil_IfAppBeginsStoppingWhileWaitingForSqs(t *testing.T) {
+func TestReceiveMessages_ReturnsNil_IfAppBeginsStoppingWhileWaitingForSqs(t *testing.T) {
 	// Arrange
 	msgs := test.CreateRawMessages(1, 1)
 	started := make(chan struct{}, 1)
@@ -101,7 +102,7 @@ func TestSqsClient_ReturnsNil_IfAppBeginsStoppingWhileWaitingForSqs(t *testing.T
 
 	lifetime := flow.NewLifetime(t.Context())
 	hc := flow.NewHandlerContext[struct{}, models.SqsMessage]("", "")
-	input := CreateInput(1)
+	input := CreateReceiveInput(1)
 
 	client := NewSqsClient(rawClient, config)
 
@@ -117,10 +118,75 @@ func TestSqsClient_ReturnsNil_IfAppBeginsStoppingWhileWaitingForSqs(t *testing.T
 	assert.Nil(t, res)
 }
 
-func CreateInput(numMsgs int) []*flow.Message[struct{}] {
+func TestDeleteMessages_ReturnsMessagesAsSuccesses_ForSuccessfulDeletes(t *testing.T) {
+	// Arrange
+	rawClient := mocks.NewMockSqsClient()
+
+	config := mocks.NewMockConfig()
+
+	lifetime := flow.NewLifetime(t.Context())
+	hc := flow.NewHandlerContext[models.SqsMessage, models.SqsMessage]("", "")
+	input := CreateDeleteInput(2)
+
+	client := NewSqsClient(rawClient, config)
+
+	// Act
+	res := client.DeleteMessages(lifetime, hc, input)
+
+	// Assert
+	assert.NotNil(t, res)
+	assert.Len(t, res, 2)
+	for i, v := range res {
+		assert.NoError(t, v.Error())
+		assert.NotNil(t, res[i].Results())
+		assert.Len(t, res[i].Results(), 1)
+		assert.Equal(t, input[i].Value().Msg, res[i].Results()[0].Msg)
+	}
+}
+
+func TestDeleteMessages_ReturnsErrors_ForUnsuccessfulDeletes(t *testing.T) {
+	// Arrange
+	rawClient := mocks.NewMockSqsClient()
+	err := errors.New("uh oh")
+	rawClient.SetDeleteMessageBatchError(err)
+
+	config := mocks.NewMockConfig()
+
+	lifetime := flow.NewLifetime(t.Context())
+	hc := flow.NewHandlerContext[models.SqsMessage, models.SqsMessage]("", "")
+	input := CreateDeleteInput(2)
+
+	client := NewSqsClient(rawClient, config)
+
+	// Act
+	res := client.DeleteMessages(lifetime, hc, input)
+
+	// Assert
+	assert.NotNil(t, res)
+	assert.Len(t, res, 2)
+	for _, v := range res {
+		assert.Error(t, v.Error())
+		assert.Equal(t, err, v.Error())
+	}
+}
+
+func CreateReceiveInput(numMsgs int) []*flow.Message[struct{}] {
 	msgs := make([]*flow.Message[struct{}], numMsgs)
+
 	for i := range numMsgs {
 		msgs[i] = flow.NewMessage(struct{}{})
 	}
+
+	return msgs
+}
+
+func CreateDeleteInput(numMsgs int) []*flow.Message[models.SqsMessage] {
+	sqsMsgs := test.CreateMessages(numMsgs, 1)
+	msgs := make([]*flow.Message[models.SqsMessage], numMsgs)
+
+	for i := range numMsgs {
+		msgs[i] = flow.NewMessage(*sqsMsgs[i])
+	}
+
 	return msgs
 }
