@@ -54,6 +54,10 @@ func (m *MockSqsClient) SetDeleteMessageBatchError(err error) {
 	m.deleteMessagBatchErr = err
 }
 
+func (m *MockSqsClient) SetChangeMessageVisibilityBatchError(err error) {
+	m.changeMessageVisibilityErr = err
+}
+
 func (m *MockSqsClient) SetMessages(msgs []types.Message) {
 	m.msgs = msgs
 }

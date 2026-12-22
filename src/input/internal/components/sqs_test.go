@@ -126,7 +126,7 @@ func TestDeleteMessages_ReturnsMessagesAsSuccesses_ForSuccessfulDeletes(t *testi
 
 	lifetime := flow.NewLifetime(t.Context())
 	hc := flow.NewHandlerContext[models.SqsMessage, models.SqsMessage]("", "")
-	input := CreateDeleteInput(2)
+	input := CreateMessageInput(2)
 
 	client := NewSqsClient(rawClient, config)
 
@@ -154,12 +154,64 @@ func TestDeleteMessages_ReturnsErrors_ForUnsuccessfulDeletes(t *testing.T) {
 
 	lifetime := flow.NewLifetime(t.Context())
 	hc := flow.NewHandlerContext[models.SqsMessage, models.SqsMessage]("", "")
-	input := CreateDeleteInput(2)
+	input := CreateMessageInput(2)
 
 	client := NewSqsClient(rawClient, config)
 
 	// Act
 	res := client.DeleteMessages(lifetime, hc, input)
+
+	// Assert
+	assert.NotNil(t, res)
+	assert.Len(t, res, 2)
+	for _, v := range res {
+		assert.Error(t, v.Error())
+		assert.Equal(t, err, v.Error())
+	}
+}
+
+func TestChangeMessageVisibility_ReturnsMessagesAsSuccesses_ForSuccessfulUpdates(t *testing.T) {
+	// Arrange
+	rawClient := mocks.NewMockSqsClient()
+
+	config := mocks.NewMockConfig()
+
+	lifetime := flow.NewLifetime(t.Context())
+	hc := flow.NewHandlerContext[models.SqsMessage, models.SqsMessage]("", "")
+	input := CreateMessageInput(2)
+
+	client := NewSqsClient(rawClient, config)
+
+	// Act
+	res := client.SetMessageVisibility(lifetime, hc, input)
+
+	// Assert
+	assert.NotNil(t, res)
+	assert.Len(t, res, 2)
+	for i, v := range res {
+		assert.NoError(t, v.Error())
+		assert.NotNil(t, res[i].Results())
+		assert.Len(t, res[i].Results(), 1)
+		assert.Equal(t, input[i].Value().Msg, res[i].Results()[0].Msg)
+	}
+}
+
+func TestChangeMessageVisibility_ReturnsErrors_ForUnsuccessfulUpdates(t *testing.T) {
+	// Arrange
+	rawClient := mocks.NewMockSqsClient()
+	err := errors.New("uh oh")
+	rawClient.SetChangeMessageVisibilityBatchError(err)
+
+	config := mocks.NewMockConfig()
+
+	lifetime := flow.NewLifetime(t.Context())
+	hc := flow.NewHandlerContext[models.SqsMessage, models.SqsMessage]("", "")
+	input := CreateMessageInput(2)
+
+	client := NewSqsClient(rawClient, config)
+
+	// Act
+	res := client.SetMessageVisibility(lifetime, hc, input)
 
 	// Assert
 	assert.NotNil(t, res)
@@ -180,7 +232,7 @@ func CreateReceiveInput(numMsgs int) []*flow.Message[struct{}] {
 	return msgs
 }
 
-func CreateDeleteInput(numMsgs int) []*flow.Message[models.SqsMessage] {
+func CreateMessageInput(numMsgs int) []*flow.Message[models.SqsMessage] {
 	sqsMsgs := test.CreateMessages(numMsgs, 1)
 	msgs := make([]*flow.Message[models.SqsMessage], numMsgs)
 
