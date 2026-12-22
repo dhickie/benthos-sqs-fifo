@@ -71,7 +71,7 @@ func TestHandle_PassesMultipleValuesCorrectly(t *testing.T) {
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	for i, v := range result {
@@ -90,7 +90,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithZeroOutputs_WithNoError(t *
 	handler := newEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 0)
@@ -106,7 +106,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithZeroOutputs_WithError(t *te
 	handler := newEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 1)
@@ -124,7 +124,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithNoErro
 	handler := newBatchEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 0)
@@ -144,7 +144,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithAllErr
 	handler := newBatchEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 5)
@@ -172,7 +172,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithPartia
 	handler := newBatchEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 2)
@@ -194,7 +194,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_WithNoError(t 
 	handler := newHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 1)
@@ -213,7 +213,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_AndMultipleRes
 	handler := newHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 1)
@@ -236,7 +236,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_WithError(t *t
 	handler := newHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 1)
@@ -259,7 +259,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithNoErr
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 5)
@@ -284,7 +284,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithAllEr
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 5)
@@ -314,7 +314,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithParti
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(newLifetime(t.Context()), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 4)
@@ -346,7 +346,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithNoError
 	handler := newSplitHandler[int]("myHandler", handleFunc)
 
 	// Act
-	lifetime := newLifetime(t.Context())
+	lifetime := NewLifetime(t.Context())
 	result1 := handler.handle(lifetime, hCtx, in1)
 	result2 := handler.handle(lifetime, hCtx, in2)
 
@@ -378,7 +378,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithError(t
 	handler := newSplitHandler[int]("myHandler", handleFunc)
 
 	// Act
-	lifetime := newLifetime(t.Context())
+	lifetime := NewLifetime(t.Context())
 	result1 := handler.handle(lifetime, hCtx, in1)
 	result2 := handler.handle(lifetime, hCtx, in2)
 
@@ -415,7 +415,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithNo
 	handler := newBatchSplitHandler("myHandler", handleFunc)
 
 	// Act
-	lifetime := newLifetime(t.Context())
+	lifetime := NewLifetime(t.Context())
 	result1 := handler.handle(lifetime, hCtx, in1)
 	result2 := handler.handle(lifetime, hCtx, in2)
 
@@ -456,7 +456,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithAl
 	handler := newBatchSplitHandler("myHandler", handleFunc)
 
 	// Act
-	lifetime := newLifetime(t.Context())
+	lifetime := NewLifetime(t.Context())
 	result1 := handler.handle(lifetime, hCtx, in1)
 	result2 := handler.handle(lifetime, hCtx, in2)
 
@@ -507,7 +507,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithPa
 	handler := newBatchSplitHandler("myHandler", handleFunc)
 
 	// Act
-	lifetime := newLifetime(t.Context())
+	lifetime := NewLifetime(t.Context())
 	result1 := handler.handle(lifetime, hCtx, in1)
 	result2 := handler.handle(lifetime, hCtx, in2)
 
@@ -567,7 +567,7 @@ func testValue[Tin any, Tout any](t *testing.T, values map[reflect.Type]any) {
 	in := buildHandlerMessages([]Tin{input})
 
 	// Act
-	output := handler.handle(newLifetime(t.Context()), hCtx, in)
+	output := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, output, 1)

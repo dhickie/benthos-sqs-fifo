@@ -10,7 +10,7 @@ import (
 func TestLifetime_CancelsStoppingContext_WhenParentContextCancelled(t *testing.T) {
 	// Arrange
 	ctx, cancel := context.WithCancel(t.Context())
-	l := newLifetime(ctx)
+	l := NewLifetime(ctx)
 
 	// Act
 	cancel()
@@ -22,10 +22,10 @@ func TestLifetime_CancelsStoppingContext_WhenParentContextCancelled(t *testing.T
 
 func TestLifetime_CancelsStoppingContext_WhenIsStoppingSet(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Act
-	l.setStopping()
+	l.SetStopping()
 
 	// Assert
 	_, ok := <-l.StoppingContext.Done()
@@ -34,10 +34,10 @@ func TestLifetime_CancelsStoppingContext_WhenIsStoppingSet(t *testing.T) {
 
 func TestLifetime_CancelsStoppingContext_WhenIsStoppedSet(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Act
-	l.setStopped()
+	l.SetStopped()
 
 	// Assert
 	_, ok := <-l.StoppingContext.Done()
@@ -47,7 +47,7 @@ func TestLifetime_CancelsStoppingContext_WhenIsStoppedSet(t *testing.T) {
 func TestLifetime_CancelsStoppedContext_WhenParentContextCancelled(t *testing.T) {
 	// Arrange
 	ctx, cancel := context.WithCancel(t.Context())
-	l := newLifetime(ctx)
+	l := NewLifetime(ctx)
 
 	// Act
 	cancel()
@@ -59,10 +59,10 @@ func TestLifetime_CancelsStoppedContext_WhenParentContextCancelled(t *testing.T)
 
 func TestLifetime_CancelsStoppedContext_WhenIsStoppedSet(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Act
-	l.setStopped()
+	l.SetStopped()
 
 	// Assert
 	_, ok := <-l.StoppedContext.Done()
@@ -71,10 +71,10 @@ func TestLifetime_CancelsStoppedContext_WhenIsStoppedSet(t *testing.T) {
 
 func TestIsStopping_ReturnsTrue_WhenAppIsStopping(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Act
-	l.setStopping()
+	l.SetStopping()
 
 	// Assert
 	v := l.IsStopping()
@@ -83,11 +83,11 @@ func TestIsStopping_ReturnsTrue_WhenAppIsStopping(t *testing.T) {
 
 func TestIsStopping_ReturnsFalse_WhenAppIsStopped(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Act
-	l.setStopping()
-	l.setStopped()
+	l.SetStopping()
+	l.SetStopped()
 
 	// Assert
 	v := l.IsStopping()
@@ -96,7 +96,7 @@ func TestIsStopping_ReturnsFalse_WhenAppIsStopped(t *testing.T) {
 
 func TestIsStopping_ReturnsFalse_WhenAppIsRunning(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Assert
 	v := l.IsStopping()
@@ -105,11 +105,11 @@ func TestIsStopping_ReturnsFalse_WhenAppIsRunning(t *testing.T) {
 
 func TestIsStopped_ReturnsTrue_WhenAppIsStopped(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Act
-	l.setStopping()
-	l.setStopped()
+	l.SetStopping()
+	l.SetStopped()
 
 	// Assert
 	v := l.IsStopped()
@@ -118,10 +118,10 @@ func TestIsStopped_ReturnsTrue_WhenAppIsStopped(t *testing.T) {
 
 func TestIsStopped_ReturnsFalse_WhenAppIsStopping(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Act
-	l.setStopping()
+	l.SetStopping()
 
 	// Assert
 	v := l.IsStopped()
@@ -130,7 +130,7 @@ func TestIsStopped_ReturnsFalse_WhenAppIsStopping(t *testing.T) {
 
 func TestIsStopped_ReturnsFalse_WhenAppIsRunning(t *testing.T) {
 	// Arrange
-	l := newLifetime(t.Context())
+	l := NewLifetime(t.Context())
 
 	// Assert
 	v := l.IsStopped()

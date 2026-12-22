@@ -29,7 +29,7 @@ func TestFluentApi_CanCreateSimpleHandler(t *testing.T) {
 	built := h.build()
 
 	// Act
-	result := built.handle(newLifetime(t.Context()), hCtx, in)
+	result := built.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Equal(t, n, h.name)
@@ -58,7 +58,7 @@ func TestFluentApi_CanCreateBatchHandler(t *testing.T) {
 	built := h.build()
 
 	// Act
-	result := built.handle(newLifetime(t.Context()), hCtx, in)
+	result := built.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Equal(t, n, h.name)

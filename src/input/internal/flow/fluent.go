@@ -17,7 +17,7 @@ func App(parent context.Context, name string) *AppBuilder {
 	return &AppBuilder{
 		name:     name,
 		flows:    make([]*flowBuilder, 0),
-		lifetime: newLifetime(parent),
+		lifetime: NewLifetime(parent),
 		wg:       &sync.WaitGroup{},
 	}
 }
@@ -1316,7 +1316,7 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 	}
 
 	// Tell the handlers the app is stopping
-	a.lifetime.setStopping()
+	a.lifetime.SetStopping()
 
 	// Wait for all the existing work to finish
 	if err := a.appWg.Wait(ctx); err != nil {
@@ -1339,7 +1339,7 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 	}
 
 	// Cancel the lifetime context
-	a.lifetime.setStopped()
+	a.lifetime.SetStopped()
 
 	// Wait for all the routines to stop
 	a.wg.Wait()

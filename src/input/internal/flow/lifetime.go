@@ -20,7 +20,9 @@ type Lifetime struct {
 	isStopped  bool
 }
 
-func newLifetime(parent context.Context) *Lifetime {
+// NewLifetime creates a new Lifetime object and returns a pointer to it. The provided context object
+// is used as the parent for both the stopping and stopped context objects owned by the lifetime.
+func NewLifetime(parent context.Context) *Lifetime {
 	stopping, stoppingCancel := context.WithCancel(parent)
 	stopped, stoppedCancel := context.WithCancel(parent)
 
@@ -65,7 +67,8 @@ func (l *Lifetime) Stopped() <-chan struct{} {
 	return l.StoppedContext.Done()
 }
 
-func (l *Lifetime) setStopping() {
+// SetStopping puts the lifetime object into a "stopping" state
+func (l *Lifetime) SetStopping() {
 	l.stopLock.Lock()
 	defer l.stopLock.Unlock()
 
@@ -75,7 +78,8 @@ func (l *Lifetime) setStopping() {
 	}
 }
 
-func (l *Lifetime) setStopped() {
+// SetStopped puts the lifetime object into a "stopped" state
+func (l *Lifetime) SetStopped() {
 	l.stopLock.Lock()
 	defer l.stopLock.Unlock()
 

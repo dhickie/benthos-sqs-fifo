@@ -17,6 +17,8 @@ type MockSqsClient struct {
 	maxLatency      int
 	rng             *test.Rng
 
+	receiveMessageCallback func(context.Context, *sqs.ReceiveMessageInput, ...func(*sqs.Options))
+
 	attributes         map[string]string
 	queueAttributesErr error
 
@@ -46,6 +48,10 @@ func (m *MockSqsClient) SetQueueAttributesResponse(att map[string]string, err er
 
 func (m *MockSqsClient) SetMessages(msgs []types.Message) {
 	m.msgs = msgs
+}
+
+func (m *MockSqsClient) SetReceiveMessageCallback(callback func(context.Context, *sqs.ReceiveMessageInput, ...func(*sqs.Options))) {
+	m.receiveMessageCallback = callback
 }
 
 func (m *MockSqsClient) GetQueueAttributes(ctx context.Context, params *sqs.GetQueueAttributesInput, optFns ...func(*sqs.Options)) (*sqs.GetQueueAttributesOutput, error) {
@@ -79,11 +85,17 @@ func (m *MockSqsClient) ReceiveMessage(ctx context.Context, params *sqs.ReceiveM
 
 	m.msgsLock.Unlock()
 
-	m.simulateLatencyMaybe(ctx)
+	if m.receiveMessageCallback != nil {
+		m.receiveMessageCallback(ctx, params, optFns...)
+	}
 
-	return &sqs.ReceiveMessageOutput{
-		Messages: msgs,
-	}, nil
+	if err := m.simulateLatencyMaybe(ctx); err != nil {
+		return nil, err
+	} else {
+		return &sqs.ReceiveMessageOutput{
+			Messages: msgs,
+		}, nil
+	}
 }
 
 func (m *MockSqsClient) DeleteMessageBatch(ctx context.Context, params *sqs.DeleteMessageBatchInput, optFns ...func(*sqs.Options)) (*sqs.DeleteMessageBatchOutput, error) {
@@ -122,10 +134,14 @@ func (m *MockSqsClient) ChangeMessageVisibilityBatch(ctx context.Context, params
 	}, nil
 }
 
-func (m *MockSqsClient) simulateLatencyMaybe(ctx context.Context) {
+func (m *MockSqsClient) simulateLatencyMaybe(ctx context.Context) error {
 	if m.simulateLatency {
 		latency := m.rng.RandRange(m.minLatency, m.maxLatency)
 
-		wait.For(ctx, time.Duration(latency)*time.Millisecond)
+		return wait.For(ctx, time.Duration(latency)*time.Millisecond)
+	} else if err := ctx.Err(); err != nil {
+		return err
 	}
+
+	return nil
 }

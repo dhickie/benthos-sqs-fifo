@@ -145,7 +145,7 @@ func TestPipe_BatchesMessagesIntoHandlerJobWithCorrectContext(t *testing.T) {
 	logger := slog.Default()
 	batchPolicy := newBatchPolicy(2, time.Minute)
 	wg := &sync.WaitGroup{}
-	pipe := newPipe(newLifetime(t.Context()), wg, "testPipe", batchPolicy, logger, currentFlow, nextFlows)
+	pipe := newPipe(NewLifetime(t.Context()), wg, "testPipe", batchPolicy, logger, currentFlow, nextFlows)
 
 	// Act
 	pipe.send(t.Context(), input...)
@@ -171,7 +171,7 @@ func TestPipe_UnderHighLoad(t *testing.T) {
 	bp := newBatchPolicy(batchSize, batchPeriod)
 	pipes := make([]*pipe, nPipes)
 	pWg := &sync.WaitGroup{}
-	lifetime := newLifetime(t.Context())
+	lifetime := NewLifetime(t.Context())
 	for i := range nPipes {
 		pipes[i] = newPipe(lifetime, pWg, "testpipe", bp, slog.Default(), "", []string{""})
 	}
@@ -295,12 +295,12 @@ func meanMany(values [][]float64) float64 {
 }
 
 func makePipe(ctx context.Context, wg *sync.WaitGroup) *pipe {
-	return newPipe(newLifetime(ctx), wg, "testpipe", nil, nil, "", []string{""})
+	return newPipe(NewLifetime(ctx), wg, "testpipe", nil, nil, "", []string{""})
 }
 
 func makeBatchPipe(batchSize int, period time.Duration) *pipe {
 	bp := newBatchPolicy(batchSize, period)
-	lifetime := newLifetime(context.Background())
+	lifetime := NewLifetime(context.Background())
 	wg := &sync.WaitGroup{}
 	return newPipe(lifetime, wg, "testpipe", bp, nil, "", []string{""})
 }

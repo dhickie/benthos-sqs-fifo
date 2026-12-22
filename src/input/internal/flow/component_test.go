@@ -298,7 +298,7 @@ func reverseBatch(_ *Lifetime, c HandlerContext[string, string], str []*Message[
 }
 
 func createComponent(ctx context.Context, handleFunc batchHandleFunc[int, string]) (*component, *pipe, *pipe) {
-	lifetime := newLifetime(ctx)
+	lifetime := NewLifetime(ctx)
 	bp := newBatchPolicy(5, time.Second)
 	wg := &sync.WaitGroup{}
 	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
@@ -311,7 +311,7 @@ func createComponent(ctx context.Context, handleFunc batchHandleFunc[int, string
 }
 
 func createComponentChain(ctx context.Context, f1 batchHandleFunc[int, string], f2 batchHandleFunc[string, string]) ([]*component, *pipe, *pipe) {
-	lifetime := newLifetime(ctx)
+	lifetime := NewLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	p1 := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
 	p2 := newPipe(lifetime, wg, "intermediate", bp, l, "", []string{""})
@@ -328,7 +328,7 @@ func createComponentChain(ctx context.Context, f1 batchHandleFunc[int, string], 
 }
 
 func createMultiHandlerComponent(ctx context.Context, f1 batchHandleFunc[int, string], f2 batchHandleFunc[string, string]) (*component, []*pipe, []*pipe) {
-	lifetime := newLifetime(ctx)
+	lifetime := NewLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	inP1 := newPipe(lifetime, wg, "input1", bp, l, "", []string{""})
 	inP2 := newPipe(lifetime, wg, "input2", bp, l, "", []string{""})
@@ -346,7 +346,7 @@ func createMultiHandlerComponent(ctx context.Context, f1 batchHandleFunc[int, st
 }
 
 func createErrorComponent(ctx context.Context, f batchHandleFunc[int, string], maxAttempts int, batchSize int) (*component, *pipe, *pipe, *pipe) {
-	lifetime := newLifetime(ctx)
+	lifetime := NewLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	bp := newBatchPolicy(batchSize, time.Minute)
 	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
@@ -360,7 +360,7 @@ func createErrorComponent(ctx context.Context, f batchHandleFunc[int, string], m
 }
 
 func createErrorComponentWithNoErrorPipe(ctx context.Context, f batchHandleFunc[int, string], maxAttempts int) (*component, *pipe) {
-	lifetime := newLifetime(ctx)
+	lifetime := NewLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
 	outP := newPipe(lifetime, wg, "output", bp, l, "", []string{""})
@@ -372,7 +372,7 @@ func createErrorComponentWithNoErrorPipe(ctx context.Context, f batchHandleFunc[
 }
 
 func createZeroOutputComponent(ctx context.Context, f endHandleFunc[int]) (*component, *pipe) {
-	lifetime := newLifetime(ctx)
+	lifetime := NewLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	bp := newBatchPolicy(5, time.Second)
 	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
@@ -384,7 +384,7 @@ func createZeroOutputComponent(ctx context.Context, f endHandleFunc[int]) (*comp
 }
 
 func createMultiOutputComponent(ctx context.Context, f batchSplitHandleFunc[int]) (*component, *pipe, *pipe, *pipe) {
-	lifetime := newLifetime(ctx)
+	lifetime := NewLifetime(ctx)
 	wg := &sync.WaitGroup{}
 	inP := newPipe(lifetime, wg, "input", bp, l, "", []string{""})
 	outP1 := newPipe(lifetime, wg, "output1", bp, l, "", []string{""})
