@@ -5,6 +5,7 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/components"
 	"dhickie/benthos-sqs-fifo/src/input/internal/flow"
 	"dhickie/benthos-sqs-fifo/src/input/internal/interfaces"
+	"dhickie/benthos-sqs-fifo/src/input/internal/logging"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
 	"errors"
@@ -182,7 +183,8 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 		WithFlow(nackFlow).
 		WithFlow(refreshFlow).
 		WithStopFlow(struct{}{}, stopFlow).
-		WithComponents(sqsReceiverComponent, sqsComponent, refresherComponent, trackerComponent)
+		WithComponents(sqsReceiverComponent, sqsComponent, refresherComponent, trackerComponent).
+		WithLogger(logging.NewBenthosSlogger(logger))
 
 	return &SqsFifoInput{
 		conf: conf,
