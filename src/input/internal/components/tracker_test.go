@@ -7,11 +7,12 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/test"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/mocks"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
-var emptyContext = flow.EndHandlerContext[models.SqsMessage]{}
+var addMsgContext = flow.EndHandlerContext[models.SqsMessage]{}
 
 func TestGetNextMessage_WaitsForMessageToBecomeAvailable(t *testing.T) {
 	// Arrange
@@ -26,7 +27,7 @@ func TestGetNextMessage_WaitsForMessageToBecomeAvailable(t *testing.T) {
 		output, err = tracker.GetNextMessage(t.Context())
 		close(cont)
 	}()
-	tracker.AddMessage(nil, emptyContext, msg)
+	tracker.AddMessage(nil, addMsgContext, msg)
 	<-cont
 
 	// Assert
@@ -62,8 +63,8 @@ func TestGetNextMessage_ReturnsNextMessageFromGroup_WhenFrontMessageIsRemoved(t 
 	var err error
 	cont := make(chan struct{})
 
-	tracker.AddMessage(nil, emptyContext, msgs[0])
-	tracker.AddMessage(nil, emptyContext, msgs[1])
+	tracker.AddMessage(nil, addMsgContext, msgs[0])
+	tracker.AddMessage(nil, addMsgContext, msgs[1])
 	tracker.GetNextMessage(t.Context())
 
 	// Act
@@ -91,7 +92,7 @@ func TestGetNextMessage_ReturnsMessageAgain_WhenProcessAttemptAddedWithinLimit(t
 	var err error
 	cont := make(chan struct{})
 
-	tracker.AddMessage(nil, emptyContext, msg)
+	tracker.AddMessage(nil, addMsgContext, msg)
 	tracker.GetNextMessage(t.Context())
 
 	// Act
@@ -107,6 +108,135 @@ func TestGetNextMessage_ReturnsMessageAgain_WhenProcessAttemptAddedWithinLimit(t
 	assert.Equal(t, msg.Value().Msg, output.Msg)
 }
 
+func TestPurgeGroup_RemovesEntireGroupFromTracker(t *testing.T) {
+	// Arrange
+	tracker := CreateTracker()
+	initMsgs := CreateSqsMessages(2)
+	nextMsg := CreateSqsMessages(1, func(m *models.SqsMessage) {
+		msg := initMsgs[0].Value()
+		m.Msg.Attributes["MessageGroupId"] = (&msg).GetGroupId()
+	})[0]
+	purgeHc := flow.NewHandlerContext[models.SqsMessage, []models.SqsMessage]("", "")
+
+	// Act
+	tracker.AddMessage(nil, addMsgContext, initMsgs[0])
+	tracker.AddMessage(nil, addMsgContext, initMsgs[1])
+	tracker.GetNextMessage(t.Context())
+	tracker.PurgeGroup(nil, purgeHc, initMsgs[0])
+	tracker.AddMessage(nil, addMsgContext, nextMsg)
+	output, err := tracker.GetNextMessage(t.Context())
+
+	// Assert
+	assert.NoError(t, err)
+	assert.Equal(t, *nextMsg.Value().Msg.MessageId, *output.Msg.MessageId)
+}
+
+func TestGetMessageById_ReturnsCorrectMessage(t *testing.T) {
+	// Arrange
+	tracker := CreateTracker()
+	addMsgs := CreateSqsMessages(2)
+	getMsg := flow.NewMessage(*addMsgs[1].Value().Msg.MessageId)
+	hc := flow.NewHandlerContext[string, models.SqsMessage]("", "")
+
+	// Act
+	tracker.AddMessage(nil, addMsgContext, addMsgs[0])
+	tracker.AddMessage(nil, addMsgContext, addMsgs[1])
+	output := tracker.GetMessageById(nil, hc, getMsg)
+
+	// Assert
+	assert.NoError(t, output.Error())
+	assert.Len(t, output.Results(), 1)
+	assert.Equal(t, *addMsgs[1].Value().Msg.Body, *output.Results()[0].Msg.Body)
+}
+
+func TestGetMessageById_IgnoresRequest_IfMessageDoesntExist(t *testing.T) {
+	// Arrange
+	tracker := CreateTracker()
+	getMsg := flow.NewMessage("messageId")
+	hc := flow.NewHandlerContext[string, models.SqsMessage]("", "")
+
+	// Act
+	output := tracker.GetMessageById(nil, hc, getMsg)
+
+	// Assert
+	assert.Nil(t, output)
+}
+
+func TestGetAllMessages_ReturnsAllMessages(t *testing.T) {
+	// Arrange
+	tracker := CreateTracker()
+	addMsgs := CreateSqsMessages(2)
+	getMsgs := flow.NewMessage(struct{}{})
+	hc := flow.NewHandlerContext[struct{}, models.SqsMessage]("", "")
+
+	// Act
+	tracker.AddMessage(nil, addMsgContext, addMsgs[0])
+	tracker.AddMessage(nil, addMsgContext, addMsgs[1])
+	output := tracker.GetAllMessages(nil, hc, getMsgs)
+
+	// Assert
+	assert.NoError(t, output.Error())
+	assert.Len(t, output.Results(), 2)
+	for i, v := range output.Results() {
+		assert.Equal(t, *addMsgs[i].Value().Msg.Body, *v.Msg.Body)
+	}
+}
+
+func TestAddProcessAttempt_ReturnsMessage_IfMaxAttemptsReached(t *testing.T) {
+	// Arrange
+	tracker := CreateTracker(func(conf *models.InputConfig) {
+		conf.MaxProcessingAttempts = 1
+	})
+	addMsg := CreateSqsMessages(1)[0]
+	processMsg := flow.NewMessage(*addMsg.Value().Msg.MessageId)
+	hc := flow.NewHandlerContext[string, models.SqsMessage]("", "")
+
+	// Act
+	tracker.AddMessage(nil, addMsgContext, addMsg)
+	output := tracker.AddProcessAttempt(nil, hc, processMsg)
+
+	// Assert
+	assert.NotNil(t, output)
+	assert.NoError(t, output.Error())
+	assert.Len(t, output.Results(), 1)
+	assert.Equal(t, *addMsg.Value().Msg.MessageId, *output.Results()[0].Msg.MessageId)
+}
+
+func TestSetMessageVisibility_UpdatesMessageVisibilityDeadline(t *testing.T) {
+	// Arrange
+	tracker := CreateTracker()
+	addMsg := CreateSqsMessages(1)[0]
+	updateSqsMsg := addMsg.Value()
+	updateSqsMsg.Deadline = updateSqsMsg.Deadline.Add(time.Second)
+	updateMsg := flow.NewMessage(updateSqsMsg)
+	getMsg := flow.NewMessage(*addMsg.Value().Msg.MessageId)
+	getHc := flow.NewHandlerContext[string, models.SqsMessage]("", "")
+	updateHc := flow.NewEndHandlerContext[models.SqsMessage]("")
+
+	// Act
+	tracker.AddMessage(nil, addMsgContext, addMsg)
+	tracker.SetMessageVisibility(nil, updateHc, updateMsg)
+	output := tracker.GetMessageById(nil, getHc, getMsg)
+
+	// Assert
+	assert.NoError(t, output.Error())
+	assert.Len(t, output.Results(), 1)
+	assert.Equal(t, updateSqsMsg.Deadline, output.Results()[0].Deadline)
+}
+
+func TestSetMessageVisibility_ReturnsNil_IfMessageDoesntExist(t *testing.T) {
+	// Arrange
+	tracker := CreateTracker()
+	updateMsg := CreateSqsMessages(1)[0]
+	updateHc := flow.NewEndHandlerContext[models.SqsMessage]("")
+
+	// Act
+	output := tracker.SetMessageVisibility(nil, updateHc, updateMsg)
+
+	// Assert
+	assert.Nil(t, output)
+}
+
 func CreateTracker(confFns ...func(*models.InputConfig)) *Tracker {
 	conf := mocks.NewMockConfig()
 	for _, v := range confFns {
@@ -115,8 +245,14 @@ func CreateTracker(confFns ...func(*models.InputConfig)) *Tracker {
 	return NewTracker(conf)
 }
 
-func CreateSqsMessages(numMsgs int) []*flow.Message[models.SqsMessage] {
+func CreateSqsMessages(numMsgs int, msgFns ...func(*models.SqsMessage)) []*flow.Message[models.SqsMessage] {
 	sqsMsgs := test.CreateMessages(1, numMsgs)
+	for _, v := range msgFns {
+		for _, w := range sqsMsgs {
+			v(w)
+		}
+	}
+
 	msgs := make([]*flow.Message[models.SqsMessage], numMsgs)
 
 	for i := range numMsgs {
