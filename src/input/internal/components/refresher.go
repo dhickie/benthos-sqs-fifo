@@ -24,8 +24,11 @@ func (r *Refresher) CheckDeadline(
 	c flow.HandlerContext[models.SqsMessage, models.SqsMessage],
 	msg *flow.Message[models.SqsMessage]) *flow.HandlerResult[models.SqsMessage] {
 
+	logger := c.Logger
 	sqsMessage := msg.Value()
+
 	if time.Until(sqsMessage.Deadline) < r.refreshTime {
+		logger.Debug("Message requires visibility deadline refresh", "MessageId", *sqsMessage.Msg.MessageId)
 		return c.Success(msg, sqsMessage)
 	}
 

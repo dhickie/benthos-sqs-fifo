@@ -56,7 +56,9 @@ func (c *SqsClient) ReceiveMessages(
 	hc flow.HandlerContext[struct{}, models.SqsMessage],
 	msgs []*flow.Message[struct{}]) []*flow.HandlerResult[models.SqsMessage] {
 
+	logger := hc.Logger
 	if lifetime.IsStopping() || lifetime.IsStopped() {
+		logger.Debug("Application is stopping or stopped - abandoning ReceiveMessages handler")
 		return nil
 	}
 
@@ -103,6 +105,8 @@ func (c *SqsClient) DeleteMessages(
 	hc flow.HandlerContext[models.SqsMessage, models.SqsMessage],
 	msgs []*flow.Message[models.SqsMessage]) []*flow.HandlerResult[models.SqsMessage] {
 
+	logger := hc.Logger
+
 	// Build a map of SQS message IDs to message objects for lookup later
 	msgMap := make(map[string]*flow.Message[models.SqsMessage])
 	for _, v := range msgs {
@@ -124,6 +128,7 @@ func (c *SqsClient) DeleteMessages(
 
 	res, err := c.client.DeleteMessageBatch(lifetime.StoppedContext, &req)
 	if err != nil {
+		logger.Warn("Error returned when calling DeleteMessageBatch", "ErrorMessage", err.Error())
 		return hc.Errors(msgs, err)
 	}
 
@@ -149,6 +154,8 @@ func (c *SqsClient) SetMessageVisibility(
 	hc flow.HandlerContext[models.SqsMessage, models.SqsMessage],
 	msgs []*flow.Message[models.SqsMessage]) []*flow.HandlerResult[models.SqsMessage] {
 
+	logger := hc.Logger
+
 	// Build a map of SQS message IDs to message objects for lookup later
 	msgMap := make(map[string]*flow.Message[models.SqsMessage])
 	for _, v := range msgs {
@@ -163,6 +170,7 @@ func (c *SqsClient) SetMessageVisibility(
 
 	res, err := c.setVisibility(lifetime, requests, c.conf.VisibilityTimeoutSeconds)
 	if err != nil {
+		logger.Warn("Error returned when calling ChangeMessageVisibilityBatch to set message visibility", "ErrorMessage", err.Error())
 		return hc.Errors(msgs, err)
 	}
 
@@ -192,6 +200,8 @@ func (c *SqsClient) ResetMessageVisibility(
 	hc flow.EndHandlerContext[models.SqsMessage],
 	msgs []*flow.Message[models.SqsMessage]) []*flow.EndHandlerResult {
 
+	logger := hc.Logger
+
 	// Build a map of SQS message IDs to message objects for lookup later
 	msgMap := make(map[string]*flow.Message[models.SqsMessage])
 	for _, v := range msgs {
@@ -205,6 +215,7 @@ func (c *SqsClient) ResetMessageVisibility(
 	}
 	res, err := c.setVisibility(lifetime, requests, 0)
 	if err != nil {
+		logger.Warn("Error returned when calling ChangeMessageVisibilityBatch to reset visibility", "ErrorMessage", err.Error())
 		return hc.Errors(msgs, err)
 	}
 
@@ -228,6 +239,8 @@ func (c *SqsClient) ResetGroupVisibility(
 	hc flow.HandlerContext[[]models.SqsMessage, struct{}],
 	msg *flow.Message[[]models.SqsMessage]) *flow.HandlerResult[struct{}] {
 
+	logger := hc.Logger
+
 	groupMsgs := msg.Value()
 	requests := make([]models.SqsMessage, 0, len(groupMsgs))
 	for _, v := range groupMsgs {
@@ -238,9 +251,11 @@ func (c *SqsClient) ResetGroupVisibility(
 	chunks := slices.Chunk(requests, 10)
 	for v := range chunks {
 		_, err := c.setVisibility(lifetime, v, 0)
-		if err != nil {
+		if err != nil && (lifetime.IsStopping() || lifetime.IsStopped()) {
 			// Context cancelled, return the error
 			return hc.Error(msg, err)
+		} else if err != nil {
+			logger.Warn("Error returned when calling ChangeMessageVisibilityBatch to reset group visibility", "ErrorMessage", err.Error())
 		}
 	}
 

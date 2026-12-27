@@ -117,6 +117,7 @@ func (t *Tracker) GetMessageById(
 	}
 
 	// Unknown message ID, ignore the request
+	hc.Logger.Debug("Received request to get message for unknown ID", "MessageId", msgId)
 	return nil
 }
 
@@ -142,12 +143,18 @@ func (t *Tracker) AddProcessAttempt(
 	hc flow.HandlerContext[string, models.SqsMessage],
 	msg *flow.Message[string]) *flow.HandlerResult[models.SqsMessage] {
 
+	logger := hc.Logger
 	msgId := msg.Value()
+
 	if sqsMsg, ok := t.msgsById[msgId]; ok {
 		sqsMsg.AttemptNo++
 
 		if sqsMsg.AttemptNo > t.maxAttempts {
 			// Limit reached, abandon all messages in this group
+			logger.Debug("Message has reached maximum number of attempts - purging group",
+				"MessageId", msgId,
+				"GroupId", sqsMsg.GetGroupId(),
+				"NextAttemptNo", sqsMsg.AttemptNo)
 			return hc.Success(msg, *sqsMsg)
 		} else {
 			// Make the message available again
