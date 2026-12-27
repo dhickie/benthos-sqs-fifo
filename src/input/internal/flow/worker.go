@@ -69,7 +69,7 @@ func (p *workerPool) do(h *handler, job *handlerJob, o map[string]*pipe, retryPo
 					for _, w := range v.results {
 						if pipe, ok := o[w.FlowName]; !ok {
 							p.logger.Error(
-								"Split handler attempted to trigger non-existqnt flow",
+								"Split handler attempted to trigger non-existent flow",
 								"handlerName",
 								h.name,
 								"requestedFlow",
