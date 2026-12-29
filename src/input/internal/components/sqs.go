@@ -16,11 +16,14 @@ import (
 
 const maxWaitTime = 20
 
+// SqsClient is the component responsible for interacting with SQS.
 type SqsClient struct {
 	client interfaces.ISqsClient
 	conf   *models.InputConfig
 }
 
+// NewSqsClient returns an SqsClient instance, using the provided internal AWS SQS client and
+// input configuration.
 func NewSqsClient(client interfaces.ISqsClient, conf *models.InputConfig) *SqsClient {
 	return &SqsClient{
 		client: client,
@@ -51,6 +54,14 @@ func (c *SqsClient) GetQueueVisibilityTimeout(ctx context.Context) (int, error) 
 	return int(i), nil
 }
 
+// ReceiveMessages is the batch handler that receives a batch of signals indicating that messages
+// should be received from the configured SQS queue.
+// The number of signals received is the maximum number of messages that should be received.
+// Successfully received messages are sent onto the next handler in the flow.
+// If the number of received messages is less than the maximum, the difference is returned as
+// errors, allowing them to be retried indefinitely until messages are successfully received.
+// If the application is stopped while processing or before processing a batch, the batch is
+// abandoned.
 func (c *SqsClient) ReceiveMessages(
 	lifetime *flow.Lifetime,
 	hc flow.HandlerContext[struct{}, models.SqsMessage],
@@ -100,6 +111,7 @@ func (c *SqsClient) ReceiveMessages(
 	return results
 }
 
+// DeleteMessages is a batch handler that deletes a batch of messages from the configured queue.
 func (c *SqsClient) DeleteMessages(
 	lifetime *flow.Lifetime,
 	hc flow.HandlerContext[models.SqsMessage, models.SqsMessage],
@@ -149,6 +161,8 @@ func (c *SqsClient) DeleteMessages(
 	return results
 }
 
+// SetMessageVisibility is a batch handler that sets the visibility timeout of a batch of messages
+// to the infrastructure configured timeout for the queue.
 func (c *SqsClient) SetMessageVisibility(
 	lifetime *flow.Lifetime,
 	hc flow.HandlerContext[models.SqsMessage, models.SqsMessage],
@@ -195,6 +209,8 @@ func (c *SqsClient) SetMessageVisibility(
 	return results
 }
 
+// ResetMessageVisibility is the batch handler that resets the visibility timeout of a batch of
+// messages to 0, allowing them to be received by other applications.
 func (c *SqsClient) ResetMessageVisibility(
 	lifetime *flow.Lifetime,
 	hc flow.EndHandlerContext[models.SqsMessage],
@@ -231,8 +247,8 @@ func (c *SqsClient) ResetMessageVisibility(
 	return results
 }
 
-// ResetGroupVisibility accepts a collection of messages from the same group, and performs a best
-// effort attempt at setting their visibility to 0. Failures are ignored.
+// ResetGroupVisibility is the handler that received a collection of messages from the same group,
+// and performs a best effort attempt at setting their visibility to 0. Failures are ignored.
 // Passes on empty messages to the receive flow for receiving new messages.
 func (c *SqsClient) ResetGroupVisibility(
 	lifetime *flow.Lifetime,

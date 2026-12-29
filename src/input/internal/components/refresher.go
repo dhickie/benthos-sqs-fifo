@@ -6,11 +6,15 @@ import (
 	"time"
 )
 
+// Refresher is the component responsible for checking whether a message is in need of having its
+// visibility deadline refreshed while it sits in the buffer waiting to be received from the input.
 type Refresher struct {
 	visibilityDeadlineSeconds int
 	refreshTime               time.Duration
 }
 
+// NewRefresher returns a new Refresher instance configured with the provided visibility deadline
+// for messages received from the SQS queue.
 func NewRefresher(visibilityDeadlineSeconds int) *Refresher {
 	t := (time.Duration(visibilityDeadlineSeconds) * time.Second) / 2
 	return &Refresher{
@@ -19,6 +23,8 @@ func NewRefresher(visibilityDeadlineSeconds int) *Refresher {
 	}
 }
 
+// CheckDeadline is the handler that checks whether the received message needs to have its
+// visibility deadline refreshed, and sends the message on to the next handler if it does.
 func (r *Refresher) CheckDeadline(
 	_ *flow.Lifetime,
 	c flow.HandlerContext[models.SqsMessage, models.SqsMessage],

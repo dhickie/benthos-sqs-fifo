@@ -129,10 +129,8 @@ func (c *pipe) inputLoop() {
 			c.logger.Debug("Input loop: lifetime context cancelled - killing loop", logPropPipeName, c.name)
 			return
 		case <-c.ticker.C: // Batch period has expired
-			c.logger.Debug("Input loop: batch period expired", logPropPipeName, c.name)
 			c.propagateBatch(true)
 		case m := <-c.input: // Messages received on the input channel
-			c.logger.Debug("Input loop: received new messages", logPropPipeName, c.name, logPropNumMsgs, len(m))
 			c.size.Add(int32(len(m)))
 
 			msgs := make([]*message, len(m))

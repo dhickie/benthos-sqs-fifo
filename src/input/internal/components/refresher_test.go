@@ -5,7 +5,9 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"testing"
 	"time"
+	"uuid"
 
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -28,8 +30,12 @@ func TestRefresher_IgnoresMessages_WithLongTimeLeftOnDeadline(t *testing.T) {
 func TestRefresher_ReturnsMessages_WithShortTimeLeftOnDeadline(t *testing.T) {
 	// Arrange
 	refresher := NewRefresher(10)
+	messageId := uuid.New().String()
 	sqsMsg := models.SqsMessage{
 		Deadline: time.Now().Add(time.Duration(1) * time.Second),
+		Msg: types.Message{
+			MessageId: &messageId,
+		},
 	}
 	msg := flow.NewMessage(sqsMsg)
 	hCtx := flow.NewHandlerContext[models.SqsMessage, models.SqsMessage]("", "")

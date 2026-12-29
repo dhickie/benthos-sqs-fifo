@@ -16,4 +16,4 @@ output:
       period: 1s
 
 logger:
-  level: info
+  level: debug

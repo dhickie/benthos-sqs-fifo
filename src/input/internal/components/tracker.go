@@ -6,8 +6,9 @@ import (
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 )
 
-// TODO - add all the comments
-// TODO - add appropriate logging to components
+// Tracker is responsible for keeping track of the state of all messages that currently sit in the
+// buffer. It is strictly single threaded, with the exception of the GetNextMessage function, which
+// is the only function made available outside of the flow framework.
 type Tracker struct {
 	groupsById  map[string][]*models.SqsMessage
 	msgsById    map[string]*models.SqsMessage
@@ -15,6 +16,7 @@ type Tracker struct {
 	maxAttempts int
 }
 
+// NewTracker returns a new Tracker instance using the provided input configuration.
 func NewTracker(conf *models.InputConfig) *Tracker {
 	return &Tracker{
 		groupsById:  make(map[string][]*models.SqsMessage),
@@ -24,6 +26,9 @@ func NewTracker(conf *models.InputConfig) *Tracker {
 	}
 }
 
+// GetNextMessage returns the next message available to be received from the input.
+// This function blocks until a message is available, or returns an error if the provided context
+// is cancelled.
 func (t *Tracker) GetNextMessage(ctx context.Context) (*models.SqsMessage, error) {
 	select {
 	case <-ctx.Done():
@@ -33,6 +38,7 @@ func (t *Tracker) GetNextMessage(ctx context.Context) (*models.SqsMessage, error
 	}
 }
 
+// AddMessage is the handler that adds a new message to the tracker.
 func (t *Tracker) AddMessage(
 	_ *flow.Lifetime,
 	_ flow.EndHandlerContext[models.SqsMessage],
@@ -57,8 +63,9 @@ func (t *Tracker) AddMessage(
 	return nil
 }
 
-// RemoveMessage removes the provided message from the tracker, and if there are more messages from
-// its group available, makes them available to send down the benthos pipeline.
+// RemoveMessage is the handler that removes the provided message from the tracker, and if there
+// are more messages from its group available, makes them available to send down the benthos
+// pipeline.
 func (t *Tracker) RemoveMessage(
 	_ *flow.Lifetime,
 	hc flow.HandlerContext[models.SqsMessage, struct{}],
@@ -84,8 +91,8 @@ func (t *Tracker) RemoveMessage(
 	return hc.Success(msg, struct{}{})
 }
 
-// PurgeGroup removes all messages for a particular group from the tracker, based on the incoming
-// message's group ID.
+// PurgeGroup is the handler that removes all messages for a particular group from the tracker,
+// based on the incoming message's group ID.
 // It passes on a collection of all purged messages.
 func (t *Tracker) PurgeGroup(
 	_ *flow.Lifetime,
@@ -106,6 +113,8 @@ func (t *Tracker) PurgeGroup(
 	return nil
 }
 
+// GetMessageById is the handler that passes on the message with the provided ID.
+// If no message exists in the tracker with the provided ID, the request is ignored.
 func (t *Tracker) GetMessageById(
 	_ *flow.Lifetime,
 	hc flow.HandlerContext[string, models.SqsMessage],
@@ -121,6 +130,8 @@ func (t *Tracker) GetMessageById(
 	return nil
 }
 
+// GetAllMessages is the handler that passes on all messages currently in the tracker, as a series
+// of individual messages.
 func (t *Tracker) GetAllMessages(
 	_ *flow.Lifetime,
 	hc flow.HandlerContext[struct{}, models.SqsMessage],
@@ -134,10 +145,10 @@ func (t *Tracker) GetAllMessages(
 	return hc.Success(msg, msgs...)
 }
 
-// AddProcessAttempt increments the counter of how many times this message has attempted by be
-// processed by the benthos pipeline. If it's hit its max attempts limit, it passes on the message
-// so that the purge handler can purge the whole group from the tracker and the messages can have
-// their visibilities reset.
+// AddProcessAttempt is the handler that increments the counter of how many times a message has
+// attempted by be processed by the benthos pipeline. If it's hit its max attempts limit, it passes
+// on the message so that the purge handler can purge the whole group from the tracker and the
+// messages can have their visibilities reset.
 func (t *Tracker) AddProcessAttempt(
 	_ *flow.Lifetime,
 	hc flow.HandlerContext[string, models.SqsMessage],
@@ -165,14 +176,21 @@ func (t *Tracker) AddProcessAttempt(
 	return nil
 }
 
+// SetMessageVisibility is the handler that updates the message visibility deadline a message.
+// The updated message is the one that shares its ID with the one provided in the message, and the
+// visibility value used is the one from the incoming message.
+// If no message exists in the tracker with the ID of the provided message, the request is ignored.
 func (t *Tracker) SetMessageVisibility(
 	_ *flow.Lifetime,
-	_ flow.EndHandlerContext[models.SqsMessage],
+	hc flow.EndHandlerContext[models.SqsMessage],
 	msg *flow.Message[models.SqsMessage]) *flow.EndHandlerResult {
 
 	sqsMsg := msg.Value()
 	if storedMsg, ok := t.msgsById[*sqsMsg.Msg.MessageId]; ok {
 		storedMsg.Deadline = sqsMsg.Deadline
+	} else {
+		hc.Logger.Debug("Ignored request to update message visibility for unknown ID",
+			"MessageId", *sqsMsg.Msg.MessageId)
 	}
 
 	return nil

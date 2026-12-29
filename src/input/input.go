@@ -62,7 +62,6 @@ func NewSqsFifoInput(sqsClient interfaces.ISqsClient, conf *models.InputConfig, 
 	refreshTrigger := flow.NewTimerTrigger(time.Second, struct{}{})
 
 	// Define the flows
-	// TODO - configure logger
 	receiveMsgsFlow := flow.Flow[struct{}]("receiveMessages").
 		WithHandler(
 			flow.Handler[struct{}, models.SqsMessage]("sqsReceiveMessages").
