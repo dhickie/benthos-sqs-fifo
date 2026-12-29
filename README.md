@@ -65,9 +65,7 @@ go build ./...
 
 ### High throughput
 
-In its current version, assuming average SQS latency of 100ms this input is able to serve 300 messages per second with sufficiently fine-grained message group IDs.
-
-This is currently bottlenecked by maximum message receive count and SQS latency, and will be improved in future versions.
+Assuming average SQS latency of 100ms, stress testing has shown this input is able to serve ~2500 messages per second with sufficiently fine-grained message group IDs.
 
 ### Guaranteed message ordering
 
