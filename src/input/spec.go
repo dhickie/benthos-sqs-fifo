@@ -2,10 +2,10 @@ package sqs_fifo
 
 import (
 	"context"
-	"dhickie/benthos-sqs-fifo/src/input/internal/aws"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/redpanda-data/benthos/v4/public/service"
 )
 
@@ -16,8 +16,6 @@ const (
 	confFieldUrl                   = "url"
 	confFieldRegion                = "region"
 	confFieldBaseEndpoint          = "base_endpoint"
-	confFieldMinReceiveBatchSize   = "min_receive_batch_size"
-	confFieldMaxReceiveBatchSize   = "max_receive_batch_size"
 	confFieldMaxInFlightMessages   = "max_in_flight_messages"
 	confFieldMaxProcessingAttempts = "max_processing_attempts"
 	confFieldMaxPendingAcks        = "max_pending_acknowledgements"
@@ -40,12 +38,6 @@ func inputConfigFromConnectConfig(cConfig *service.ParsedConfig) (*models.InputC
 	conf.BaseEndpoint = baseEndpoint.String()
 
 	if conf.Region, err = cConfig.FieldString(confFieldRegion); err != nil {
-		return nil, err
-	}
-	if conf.MinReceiveBatchSize, err = cConfig.FieldInt(confFieldMinReceiveBatchSize); err != nil {
-		return nil, err
-	}
-	if conf.MaxReceiveBatchSize, err = cConfig.FieldInt(confFieldMaxReceiveBatchSize); err != nil {
 		return nil, err
 	}
 	if conf.MaxInFlightMessages, err = cConfig.FieldInt(confFieldMaxInFlightMessages); err != nil {
@@ -95,20 +87,10 @@ func sqsFifoInputSpec() *service.ConfigSpec {
 				ShortDescription("The base URL to use when connecting to AWS.").
 				Default("").
 				Advanced(),
-			service.NewIntField(confFieldMinReceiveBatchSize).
-				Description("The minimum batch size to use when receiving new messages. There must be at least this much free space in the buffer of in-flight messages before any attempt is made to fetch more.").
-				ShortDescription("The minimum batch size to use when receiving new messages.").
-				Default(5).
-				Advanced(),
-			service.NewIntField(confFieldMaxReceiveBatchSize).
-				Description("The maximum batch size to use when receiving new messages. Must be a value between 1 and 10.").
-				ShortDescription("The maximum batch size to use when receiving new messages.").
-				Default(10).
-				Advanced(),
 			service.NewIntField(confFieldMaxInFlightMessages).
 				Description("The maximum number of messages that can be in-flight concurrently. A message is considered in-flight as soon as it is received from the queue and has not yet been deleted.").
 				ShortDescription("The maximum number of messages that can be in-flight concurrently.").
-				Default(30).
+				Default(100).
 				Advanced(),
 			service.NewIntField(confFieldMaxProcessingAttempts).
 				Description("The maximum number of times processing of a message will be attempted before returning it to the queue. If this limit is reached and processing of a message is abandoned, then all in-flight messages for that group ID will be returned to the queue. Setting this to a high value will delay the message going to any configured deadletter queue, as well as the message being picked up by a different application instance. Setting this to a low value can lead to messages going to a deadletter queue prematurely, especially if message group IDs are coarsely grained. A value of 0 will retry failed messages indefinitely.").
@@ -141,7 +123,7 @@ func init() {
 				return nil
 			})
 
-			sqsClient := aws.NewSqsClient(iConf, &aConf)
+			sqsClient := sqs.NewFromConfig(aConf)
 			return NewSqsFifoInput(sqsClient, iConf, mgr.Logger()), nil
 		})
 }

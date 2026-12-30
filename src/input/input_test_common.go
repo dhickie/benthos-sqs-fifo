@@ -2,7 +2,6 @@ package sqs_fifo
 
 import (
 	"context"
-	"dhickie/benthos-sqs-fifo/src/input/internal/aws"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test"
 	"testing"
@@ -55,14 +54,12 @@ func createIntegrationTestInput(t *testing.T, aconf *awssdk.Config) *SqsFifoInpu
 		Region:                   Region,
 		BaseEndpoint:             BaseEndpoint,
 		VisibilityTimeoutSeconds: VisibilityTimeoutSeconds,
-		MinReceiveBatchSize:      MinReceiveBatchSize,
-		MaxReceiveBatchSize:      MaxReceiveBatchSize,
 		MaxInFlightMessages:      MaxInFlightMessages,
 		MaxProcessingAttempts:    MaxProcessingAttempts,
 		MaxPendingAcks:           MaxPendingAcks,
 	}
 
-	sqsClient := aws.NewSqsClient(iconf, aconf)
+	sqsClient := sqs.NewFromConfig(*aconf)
 	logger := test.NewTestLogger(t)
 	return NewSqsFifoInput(sqsClient, iconf, logger)
 }

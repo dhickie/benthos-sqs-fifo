@@ -65,9 +65,7 @@ go build ./...
 
 ### High throughput
 
-In its current version, assuming average SQS latency of 100ms this input is able to serve 300 messages per second with sufficiently fine-grained message group IDs.
-
-This is currently bottlenecked by maximum message receive count and SQS latency, and will be improved in future versions.
+Assuming average SQS latency of 100ms, stress testing has shown this input is able to serve ~2500 messages per second with sufficiently fine-grained message group IDs.
 
 ### Guaranteed message ordering
 
@@ -104,33 +102,13 @@ The following configuration options must be set when using this input:
 The following configuration options are optional with sensible default values:
 
 - `base_endpoint` - Default empty - The base AWS endpoint to use, when running with AWS emulators like Floci or LocalStack. Uses real AWS by default.
-- `min_receive_batch_size` - Default 5, Min 1, Max 10 - The minimum amount of spare capacity that must be available in the buffer of in-flight messages before it will attempt to read more from the queue.
-- `max_receive_batch_size` - Default 10, Min 1, Max 10 - The maximum number of messages to receive from SQS in one request.
-- `max_in_flight_messages` - Default 30, Min 1 - The maximum number of messages that may have been received by the input, but not yet acknowledged and deleted from the queue.
+- `max_in_flight_messages` - Default 100, Min 1 - The maximum number of messages that may have been received by the input, but not yet acknowledged and deleted from the queue.
 - `max_processing_attempts` - Default 3, Min 1 - The maximum number of times a message can be attempted to be served to the rest of the pipeline, before it and the remainder of its message group is returned to the queue.
 - `max_pending_acknowledgements` - Default 10, Min 1, Max 10 - The maximum number of pending acknowledgements from the pipeline to allow before processing them and deleting the messages from the queue.
 
 ### Configuration tuning tips
 
 Below are some tips for tuning your configuration values to get the best throughput.
-
-#### `min_receive_batch_size`
-
-If your `max_in_flight_messages` value is small, then this value will also need to be relatively small.
-
-If `min_receive_batch_size` is a significant percentage of `max_in_flight_messages`, it increases the likelihood that all remaining pending messages in the buffer will have been processed before the input has had a chance to re-populate it with new messages from SQS.
-
-This would manifest as a sawtooth graph of message processing rate over time.
-
-#### `max_receive_batch_size`
-
-Most of the time, there isn't any reason to have this as anything other than 10.
-
-One exception to this is if you have coarsely grained message group IDs, and a pipeline that takes a long time to process messages.
-
-Each call to receive messages from an SQS FIFO queue will return as many messages as possible with the same message group ID. If you have coarsely grained message group IDs and these messages take a long time to process, that means your buffer will be full of messages that have to be processed sequentially and will severely limit your throughput.
-
-In this scenario, it's better to have a smaller batch size so that subsequent calls will return messages from a different group, and give a broader diversity of message group IDs within the buffer.
 
 #### `max_in_flight_messages`
 
@@ -156,28 +134,23 @@ In general, the higher the expected throughput, the higher this value should be.
 
 ## Architecture
 
-The input component runs several loops in dedicated goroutines that maintain the current state of the message buffer:
+The input component is built using a home grown framework that defines application behaviour by stringing together collections of handlers into flows. The definition of these flows is contained in `input.go`, and handlers are defined as part of three components under the `components` package:
 
-- Read loop - Receives new messages from the input queue when there's room in the buffer
-- Ack loop - Processes pending acknowledgements from the pipeline, deleting them from the queue and making following messages from the same message group available
-- Nack loop - Processes pending negative acknowledgements from the pipeline, either re-queueing them for processing of abandoning them from the buffer
-- Refresh loop - Checks for messages that need to have their visibility deadlined refreshed to prevent them becoming available for other instances
+- `refresher.go` - Detects whether a message needs to have its visibility deadline refreshed
+- `sqs.go` - Responsible for interaction with SQS, like receiving messages, deleting them, and updating their visibility deadline
+- `tracker.go` - Keeps track of the state of each message which has been received from SQS, ensuring that only the front message from each group is available at any given time
 
-Each of these interact in some way with the core components, which operate in a hierarchy:
+Other than that, the main two files to know about are:
 
 - `spec.go`:
   - Describes the specification for the input, with descriptions of all configuration fields
   - Tells the benthos runtime how to construct the input on startup
 - `input.go`:
   - Responsible for managing interaction with the benthos runtime, via the `ConnectionTest`, `Connect`, `Read` and `Close` methods
-  - Receives Ack and Nack callbacks and adds them to a queue for processing by the reader
-- `reader.go`:
-  - Manages the loops for receiving new messages from the queue and processing pending acks and nacks
-- `tracker.go`:
-  - Manages the state of the buffer of pending messages, including which messages from each group are available to the rest of the pipeline and deletion of messages upon acknowledgement
-  - Manages the refresh loop, which refreshes the visibility of messages once they reach half their original timeout
+  - Receives Ack and Nack callbacks and triggers the relevant flows
+  - Defines the flows that make up the behaviour of the input
 
-All the loops share the tracker, which ensures thread safety using a combination of locks, channels and conds.
+The flow framework itself is functional, but needs a lot of work to make it extendable and more user friendly. That will be done after spinning out the framework into its own repository.
 
 ## Contributions
 

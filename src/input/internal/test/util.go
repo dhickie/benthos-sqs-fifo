@@ -1,7 +1,6 @@
 package test
 
 import (
-	"dhickie/benthos-sqs-fifo/src/input/internal/aws"
 	"dhickie/benthos-sqs-fifo/src/input/internal/models"
 	"dhickie/benthos-sqs-fifo/src/input/internal/test/wait"
 	"dhickie/benthos-sqs-fifo/src/input/internal/util"
@@ -22,21 +21,33 @@ func CreateMessages(nGroups, nMsgs int) []*models.SqsMessage {
 	}
 
 	for range nMsgs {
-		msgId := uuid.NewV4().String()
-
 		for j := range nGroups {
+			msgId := uuid.New().String()
 			gId := gIds[j]
 			receiptHandle := uuid.New().String()
-			rawMsg := types.Message{
-				Attributes: map[string]string{
-					"MessageGroupId": gId,
-				},
-				Body:          &msgId,
-				MessageId:     &msgId,
-				ReceiptHandle: &receiptHandle,
-			}
+			rawMsg := createRawMessage(msgId, gId, receiptHandle)
 			msg := models.NewSqsMessage(rawMsg, 2)
 			msgs = append(msgs, msg)
+		}
+	}
+
+	return msgs
+}
+
+func CreateRawMessages(nGroups, nMsgs int) []types.Message {
+	var msgs []types.Message
+	gIds := make([]string, 0, nGroups)
+	for range nGroups {
+		gIds = append(gIds, uuid.New().String())
+	}
+
+	for range nMsgs {
+		for j := range nGroups {
+			msgId := uuid.New().String()
+			gId := gIds[j]
+			receiptHandle := uuid.New().String()
+			rawMsg := createRawMessage(msgId, gId, receiptHandle)
+			msgs = append(msgs, rawMsg)
 		}
 	}
 
@@ -105,14 +116,13 @@ func CreateMessagesWithDeadline(nGroups, nMsgs, deadlineSeconds int) []*models.S
 	return msgs
 }
 
-func BatchSuccessResult(msgs []*models.SqsMessage) *aws.BatchOpResult {
-	ids := util.Transform(msgs, func(m *models.SqsMessage) *aws.BatchItemSuccess {
-		return &aws.BatchItemSuccess{
-			MsgId: *m.Msg.MessageId,
-		}
-	})
-	return &aws.BatchOpResult{
-		Successes: ids,
-		Failures:  []*aws.BatchItemFailure{},
+func createRawMessage(msgId, groupId, receiptHandle string) types.Message {
+	return types.Message{
+		Attributes: map[string]string{
+			"MessageGroupId": groupId,
+		},
+		Body:          &msgId,
+		MessageId:     &msgId,
+		ReceiptHandle: &receiptHandle,
 	}
 }

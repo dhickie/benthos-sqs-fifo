@@ -13,14 +13,12 @@ import (
 
 // App returns an AppBuilder instance with the provided name.
 // Call the methods on the AppBuilder to define its flows and components, followed by Build() to build and start the app.
-func App(name string) *AppBuilder {
-	ctx, cancel := context.WithCancel(context.Background())
+func App(parent context.Context, name string) *AppBuilder {
 	return &AppBuilder{
-		name:   name,
-		flows:  make([]*flowBuilder, 0),
-		ctx:    ctx,
-		cancel: cancel,
-		wg:     &sync.WaitGroup{},
+		name:     name,
+		flows:    make([]*flowBuilder, 0),
+		lifetime: NewLifetime(parent),
+		wg:       &sync.WaitGroup{},
 	}
 }
 
@@ -87,9 +85,8 @@ type AppBuilder struct {
 	components []*ComponentBuilder
 	logger     *slog.Logger
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     *sync.WaitGroup
+	lifetime *Lifetime
+	wg       *sync.WaitGroup
 }
 
 type stopFlowBuilder struct {
@@ -187,6 +184,10 @@ func (a *AppBuilder) applyDefaults() {
 		v.applyDefaults(appliedTracker)
 	}
 
+	for _, v := range a.stopFlows {
+		v.flow.applyDefaults(appliedTracker)
+	}
+
 	for _, v := range a.components {
 		v.applyDefaults(appliedTracker)
 	}
@@ -208,6 +209,11 @@ func (a *AppBuilder) validate() *validationResult {
 	for _, v := range a.flows {
 		inProg := util.NewSet[string]()
 		r.combine(v.validate(hNames, inProg, complete))
+	}
+
+	for _, v := range a.stopFlows {
+		inProg := util.NewSet[string]()
+		r.combine(v.flow.validate(hNames, inProg, complete))
 	}
 
 	usedHandlers := util.NewSet[string]()
@@ -243,10 +249,10 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 
 	// Build all the couplings between input pipes, output pipes and handlers for all flows
 	for _, v := range a.flows {
-		v.buildCouplings(a.ctx, a.wg, a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
+		v.buildCouplings(a.lifetime, a.wg, a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
 	}
 	for _, v := range a.stopFlows {
-		v.flow.buildCouplings(a.ctx, a.wg, a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
+		v.flow.buildCouplings(a.lifetime, a.wg, a.logger, &flowMap, &handlerMap, &initStateMap, inProg)
 	}
 
 	// Build components where multiple handlers have been grouped together, keeping track of which component each handler is in
@@ -264,7 +270,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 			groupedHandlers.Add(c)
 		}
 
-		component := newComponent(a.ctx, a.wg, a.logger, appWg, couplings, *v.maxConcurrency)
+		component := newComponent(a.lifetime, a.wg, a.logger, appWg, couplings, *v.maxConcurrency)
 		components = append(components, component)
 
 		for _, c := range v.handlers {
@@ -275,7 +281,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	// Build a single component per remaining handler
 	for _, v := range handlerMap {
 		if !groupedHandlers.Contains(v.handler.name) {
-			component := newComponent(a.ctx, a.wg, a.logger, appWg, []*handlerCoupling{v}, 1)
+			component := newComponent(a.lifetime, a.wg, a.logger, appWg, []*handlerCoupling{v}, 1)
 			components = append(components, component)
 			componentMap[v.handler.name] = component
 		}
@@ -283,55 +289,34 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 
 	// Build the flow objects
 	flows := make(map[string]*flow)
-	triggerStartMap := make(map[*flow]func(context.Context, *builtFlow, *slog.Logger) error)
-	triggerStopFuncs := make([]func(context.Context) error, 0, len(a.flows))
 	for _, v := range a.flows {
-		inputPipe := flowMap[v.name][0].inputPipe
-		endComponent := componentMap[flowMap[v.name][len(flowMap[v.name])-1].handler.name]
-		flow := &flow{
-			name:         v.name,
-			triggerT:     v.triggerT,
-			inputPipe:    inputPipe,
-			endComponent: endComponent,
-			appWg:        appWg,
-		}
-
-		if v.triggerStartFunc != nil && v.triggerStopFunc != nil {
-			triggerStartMap[flow] = v.triggerStartFunc
-			triggerStopFuncs = append(triggerStopFuncs, v.triggerStopFunc)
-		}
-
-		flows[v.name] = flow
+		v.buildFlowObject(&flows, flowMap, componentMap, appWg)
 	}
 
 	// Build the stop flows
+	stopFlowMap := make(map[string]*flow)
+	for _, v := range a.stopFlows {
+		if f, ok := flows[v.flow.name]; ok {
+			stopFlowMap[v.flow.name] = f
+		} else {
+			v.flow.buildFlowObject(&stopFlowMap, flowMap, componentMap, appWg)
+		}
+	}
 	stopFlows := make([]stopFlow, 0, len(a.stopFlows))
 	for _, v := range a.stopFlows {
-		// Re-use the flow object from the main flow, if this is also a main flow
-		if f, ok := flows[v.flow.name]; ok {
-			stopFlow := stopFlow{
-				value: v.value,
-				flow:  f,
-			}
-			stopFlows = append(stopFlows, stopFlow)
-		} else {
-			inputPipe := flowMap[v.flow.name][0].inputPipe
-			endComponent := componentMap[flowMap[v.flow.name][len(flowMap[v.flow.name])-1].handler.name]
-			flow := &flow{
-				name:         v.flow.name,
-				triggerT:     v.flow.triggerT,
-				inputPipe:    inputPipe,
-				endComponent: endComponent,
-				appWg:        appWg,
-			}
+		flow := stopFlowMap[v.flow.name]
+		stopFlow := stopFlow{
+			value: v.value,
+			flow:  flow,
+		}
+		stopFlows = append(stopFlows, stopFlow)
+	}
 
-			stopFlow := stopFlow{
-				value: v.value,
-				flow:  flow,
-			}
-			// We don't need to maintain a collection of trigger start/stop functions for stop flows
-			// because client code shouldn't be triggering these.
-			stopFlows = append(stopFlows, stopFlow)
+	// Build a collection of trigger stop functions
+	triggerStopFuncs := make([]func(context.Context) error, 0, len(a.flows))
+	for _, v := range flows {
+		if v.triggerStop != nil {
+			triggerStopFuncs = append(triggerStopFuncs, v.triggerStop)
 		}
 	}
 
@@ -342,8 +327,7 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 		stopFlows:        stopFlows,
 		triggerStopFuncs: triggerStopFuncs,
 		components:       components,
-		ctx:              a.ctx,
-		cancel:           a.cancel,
+		lifetime:         a.lifetime,
 		wg:               a.wg,
 		stopLock:         &sync.RWMutex{},
 		stopping:         &stopping,
@@ -354,22 +338,24 @@ func (a *AppBuilder) Build() (*BuiltApp, error) {
 	for k, v := range initStateMap {
 		appWg.Add(len(v))
 		coupling := handlerMap[k]
-		coupling.inputPipe.send(a.ctx, v...)
+		coupling.inputPipe.send(a.lifetime.StoppedContext, v...)
 	}
 
 	// Start all the triggers, with a 10 second timeout (for now)
-	for k, v := range triggerStartMap {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(10)*time.Second)
-		builtFlow := &builtFlow{
-			flow:     k,
-			stopLock: builtApp.stopLock,
-			stopping: builtApp.stopping,
+	for _, v := range flows {
+		if v.triggerStart != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(10)*time.Second)
+			builtFlow := &builtFlow{
+				flow:     v,
+				stopLock: builtApp.stopLock,
+				stopping: builtApp.stopping,
+			}
+			if err := v.triggerStart(ctx, builtFlow, a.logger); err != nil {
+				err := fmt.Sprintf("Trigger for flow %v failed to start with error %v", builtFlow.flow.name, err.Error())
+				panic(err)
+			}
+			cancel()
 		}
-		if err := v(ctx, builtFlow, a.logger); err != nil {
-			err := fmt.Sprintf("Trigger for flow %v failed to start with error %v", builtFlow.flow.name, err.Error())
-			panic(err)
-		}
-		cancel()
 	}
 
 	return builtApp, nil
@@ -475,13 +461,17 @@ func (fb *flowBuilder) validate(handlerNames *util.Set[string], inProg *util.Set
 		}
 	}
 
+	if fb.continuingFlow != nil {
+		r.combine(fb.continuingFlow.validate(handlerNames, inProg, complete))
+	}
+
 	complete.Add(fb.name)
 	return r
 }
 
 // Only builds the association between input pipes, handlers and output pipes - building components is done further up the stack
 func (fb *flowBuilder) buildCouplings(
-	ctx context.Context,
+	lifetime *Lifetime,
 	wg *sync.WaitGroup,
 	logger *slog.Logger,
 	flowMap *map[string][]*handlerCoupling,
@@ -507,13 +497,13 @@ func (fb *flowBuilder) buildCouplings(
 	for _, v := range fb.handlers {
 		var errPipe *pipe
 		if v.errorFlow != nil {
-			errPipe = v.errorFlow.buildCouplings(ctx, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe
+			errPipe = v.errorFlow.buildCouplings(lifetime, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe
 		}
 		retryPolicy := newRetryPolicy(errPipe, *v.maxAttempts, *v.retryPeriod)
 
 		coupling := &handlerCoupling{
 			handler:     v.build(),
-			inputPipe:   newPipe(ctx, wg, fmt.Sprintf("%v_input", v.name), v.batchPolicy, logger, fb.name, []string{}), // The following flow names are added later
+			inputPipe:   newPipe(lifetime, wg, fmt.Sprintf("%v_input", v.name), v.batchPolicy, logger, fb.name, []string{}), // The following flow names are added later
 			retryPolicy: retryPolicy,
 		}
 		(*handlerMap)[coupling.handler.name] = coupling
@@ -525,10 +515,10 @@ func (fb *flowBuilder) buildCouplings(
 	nextFlowPipes := make([]*pipe, 0)
 	lastHandler := fb.handlers[len(fb.handlers)-1]
 	if fb.continuingFlow != nil && len(lastHandler.continuingFlows) == 0 { // Flow is completed by a different flow
-		nextFlowPipes = append(nextFlowPipes, fb.continuingFlow.buildCouplings(ctx, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
+		nextFlowPipes = append(nextFlowPipes, fb.continuingFlow.buildCouplings(lifetime, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
 	} else if fb.continuingFlow == nil && len(lastHandler.continuingFlows) > 0 { // The flow ends with a split handler
 		for _, v := range lastHandler.continuingFlows {
-			nextFlowPipes = append(nextFlowPipes, v.buildCouplings(ctx, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
+			nextFlowPipes = append(nextFlowPipes, v.buildCouplings(lifetime, wg, logger, flowMap, handlerMap, initStateMap, inProg)[0].inputPipe)
 		}
 	} else if fb.continuingFlow != nil && len(lastHandler.continuingFlows) == 0 { // The flow ends with another flow and a split handler - shouldn't be possible
 		err := fmt.Sprintf("Flow %v cannot be completed by another flow and end with a split handler", fb.name)
@@ -554,6 +544,54 @@ func (fb *flowBuilder) buildCouplings(
 	(*flowMap)[fb.name] = couplings
 	inProg.Remove(fb.name)
 	return couplings
+}
+
+// Builds the collections of functions that start and stop the configured triggers for this flow
+// and any sub/error/continuing flows
+func (fb *flowBuilder) buildFlowObject(
+	complete *map[string]*flow, // Flows which have already been processed
+	flowMap map[string][]*handlerCoupling, // Map of flow names to their handler couplings
+	componentMap map[string]*component, // Map of handler names to components
+	appWg *util.ContextWaitGroup,
+) {
+	if _, ok := (*complete)[fb.name]; ok {
+		// Flow object has already been built
+		return
+	}
+
+	// Build the flow object for this flow
+	inputPipe := flowMap[fb.name][0].inputPipe
+	endComponent := componentMap[flowMap[fb.name][len(flowMap[fb.name])-1].handler.name]
+	flow := &flow{
+		name:         fb.name,
+		triggerT:     fb.triggerT,
+		inputPipe:    inputPipe,
+		endComponent: endComponent,
+		appWg:        appWg,
+		triggerStart: fb.triggerStartFunc,
+		triggerStop:  fb.triggerStopFunc,
+	}
+	(*complete)[fb.name] = flow
+
+	// Build the flow object for the continuing flow if it exists
+	if fb.continuingFlow != nil {
+		fb.continuingFlow.buildFlowObject(complete, flowMap, componentMap, appWg)
+	}
+
+	// Build the flow objects for any error flows or continuing flows used by the handlers in this flow
+	for _, v := range fb.handlers {
+		// Error flow
+		if v.errorFlow != nil {
+			v.errorFlow.buildFlowObject(complete, flowMap, componentMap, appWg)
+		}
+
+		// Split handler continuing flows
+		if v.continuingFlows != nil {
+			for _, w := range v.continuingFlows {
+				w.buildFlowObject(complete, flowMap, componentMap, appWg)
+			}
+		}
+	}
 }
 
 type completedHandlerBuilder struct {
@@ -685,7 +723,7 @@ func (h *HandlerBuilder[Tin, Tout]) WithInitialState(data ...Tin) *HandlerBuilde
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
-func (h *HandlerBuilder[Tin, Tout]) WithHandleFunc(f func(context.Context, HandlerContext[Tin, Tout], *Message[Tin]) *HandlerResult[Tout]) *CompletedHandlerBuilder[Tin, Tout] {
+func (h *HandlerBuilder[Tin, Tout]) WithHandleFunc(f func(*Lifetime, HandlerContext[Tin, Tout], *Message[Tin]) *HandlerResult[Tout]) *CompletedHandlerBuilder[Tin, Tout] {
 	return &CompletedHandlerBuilder[Tin, Tout]{
 		name:            h.name,
 		batchPolicy:     nil,
@@ -772,7 +810,7 @@ func (h *BatchHandlerBuilder[Tin, Tout]) WithInitialState(data ...Tin) *BatchHan
 // messages.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
-func (h *BatchHandlerBuilder[Tin, Tout]) WithHandleFunc(f func(context.Context, HandlerContext[Tin, Tout], []*Message[Tin]) []*HandlerResult[Tout]) *CompletedHandlerBuilder[Tin, Tout] {
+func (h *BatchHandlerBuilder[Tin, Tout]) WithHandleFunc(f func(*Lifetime, HandlerContext[Tin, Tout], []*Message[Tin]) []*HandlerResult[Tout]) *CompletedHandlerBuilder[Tin, Tout] {
 	return &CompletedHandlerBuilder[Tin, Tout]{
 		name:            h.name,
 		batchPolicy:     newBatchPolicy(h.batchSize, h.batchPeriod),
@@ -872,7 +910,7 @@ func (h *EndHandlerBuilder[Tin]) WithInitialState(data ...Tin) *EndHandlerBuilde
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
-func (h *EndHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, EndHandlerContext[Tin], *Message[Tin]) *EndHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
+func (h *EndHandlerBuilder[Tin]) WithHandleFunc(f func(*Lifetime, EndHandlerContext[Tin], *Message[Tin]) *EndHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
 	return &CompletedHandlerBuilder[Tin, NilType]{
 		name:            h.name,
 		batchPolicy:     nil,
@@ -958,7 +996,7 @@ func (h *BatchEndHandlerBuilder[Tin]) WithInitialState(data ...Tin) *BatchEndHan
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
-func (h *BatchEndHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, EndHandlerContext[Tin], []*Message[Tin]) []*EndHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
+func (h *BatchEndHandlerBuilder[Tin]) WithHandleFunc(f func(*Lifetime, EndHandlerContext[Tin], []*Message[Tin]) []*EndHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
 	return &CompletedHandlerBuilder[Tin, NilType]{
 		name:            h.name,
 		batchPolicy:     newBatchPolicy(h.batchSize, h.batchPeriod),
@@ -1072,7 +1110,7 @@ func (h *SplitHandlerBuilder[Tin]) WithInitialState(data ...Tin) *SplitHandlerBu
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
-func (h *SplitHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
+func (h *SplitHandlerBuilder[Tin]) WithHandleFunc(f func(*Lifetime, SplitHandlerContext[Tin], *Message[Tin]) *SplitHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
 	return &CompletedHandlerBuilder[Tin, NilType]{
 		name:            h.name,
 		batchPolicy:     nil,
@@ -1171,7 +1209,7 @@ func (h *BatchSplitHandlerBuilder[Tin]) WithInitialState(data ...Tin) *BatchSpli
 // WithHandleFunc specifies the function that will be invoked when this handler handles a message.
 // Calling this method completes the handler specification, and no further function calls can be
 // made on this builder.
-func (h *BatchSplitHandlerBuilder[Tin]) WithHandleFunc(f func(context.Context, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
+func (h *BatchSplitHandlerBuilder[Tin]) WithHandleFunc(f func(*Lifetime, SplitHandlerContext[Tin], []*Message[Tin]) []*SplitHandlerResult) *CompletedHandlerBuilder[Tin, NilType] {
 	return &CompletedHandlerBuilder[Tin, NilType]{
 		name:            h.name,
 		batchPolicy:     newBatchPolicy(h.batchSize, h.batchPeriod),
@@ -1250,8 +1288,7 @@ type BuiltApp struct {
 	stopFlows        []stopFlow
 	triggerStopFuncs []func(context.Context) error
 	components       []*component
-	ctx              context.Context // Lifetime context
-	cancel           context.CancelFunc
+	lifetime         *Lifetime
 	wg               *sync.WaitGroup
 	stopLock         *sync.RWMutex
 	stopping         *bool
@@ -1278,6 +1315,9 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 		}
 	}
 
+	// Tell the handlers the app is stopping
+	a.lifetime.SetStopping()
+
 	// Wait for all the existing work to finish
 	if err := a.appWg.Wait(ctx); err != nil {
 		// Context cancelled
@@ -1299,7 +1339,7 @@ func (a *BuiltApp) Stop(ctx context.Context) bool {
 	}
 
 	// Cancel the lifetime context
-	a.cancel()
+	a.lifetime.SetStopped()
 
 	// Wait for all the routines to stop
 	a.wg.Wait()
@@ -1314,6 +1354,9 @@ type flow struct {
 	inputPipe    *pipe
 	endComponent *component // The component that ends the flow
 	appWg        *util.ContextWaitGroup
+
+	triggerStart func(context.Context, *builtFlow, *slog.Logger) error
+	triggerStop  func(context.Context) error
 }
 
 type stopFlow struct {

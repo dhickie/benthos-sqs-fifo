@@ -3,7 +3,6 @@
 package flow
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"math"
@@ -61,7 +60,7 @@ func TestHandle_PassesMultipleValuesCorrectly(t *testing.T) {
 	expectedOut := []string{
 		"1", "2", "3", "4", "5",
 	}
-	handleFunc := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	handleFunc := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		out := make([]*HandlerResult[string], len(i))
 		for i, v := range i {
 			r := strconv.Itoa(v.Value())
@@ -72,11 +71,11 @@ func TestHandle_PassesMultipleValuesCorrectly(t *testing.T) {
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	for i, v := range result {
-		conv, ok := v.results[0].value.(string)
+		conv, ok := v.results[0].Value.(string)
 		assert.True(t, ok)
 		assert.Equal(t, expectedOut[i], conv)
 	}
@@ -85,13 +84,13 @@ func TestHandle_PassesMultipleValuesCorrectly(t *testing.T) {
 func TestHandle_ReturnsCorrectResponse_ForHandlerWithZeroOutputs_WithNoError(t *testing.T) {
 	// Arrange
 	in := buildHandlerMessages([]int{1})
-	handleFunc := func(_ context.Context, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
+	handleFunc := func(_ *Lifetime, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
 		return nil
 	}
 	handler := newEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 0)
@@ -101,13 +100,13 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithZeroOutputs_WithError(t *te
 	// Arrange
 	in := buildHandlerMessages([]int{1})
 	expectedErr := errors.New("test error")
-	handleFunc := func(_ context.Context, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
+	handleFunc := func(_ *Lifetime, c EndHandlerContext[int], i *Message[int]) *EndHandlerResult {
 		return c.Error(i, expectedErr)
 	}
 	handler := newEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 1)
@@ -119,13 +118,13 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithZeroOutputs_WithError(t *te
 func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithNoErrors(t *testing.T) {
 	// Arrange
 	in := buildHandlerMessages([]int{1, 2, 3, 4, 5})
-	handleFunc := func(_ context.Context, c EndHandlerContext[int], i []*Message[int]) []*EndHandlerResult {
+	handleFunc := func(_ *Lifetime, c EndHandlerContext[int], i []*Message[int]) []*EndHandlerResult {
 		return nil
 	}
 	handler := newBatchEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 0)
@@ -135,7 +134,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithAllErr
 	// Arrange
 	in := buildHandlerMessages([]int{1, 2, 3, 4, 5})
 	expectedErr := errors.New("test error")
-	handleFunc := func(_ context.Context, c EndHandlerContext[int], i []*Message[int]) []*EndHandlerResult {
+	handleFunc := func(_ *Lifetime, c EndHandlerContext[int], i []*Message[int]) []*EndHandlerResult {
 		failures := make([]*EndHandlerResult, len(i))
 		for i, v := range i {
 			failures[i] = c.Error(v, expectedErr)
@@ -145,7 +144,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithAllErr
 	handler := newBatchEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 5)
@@ -161,7 +160,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithPartia
 	// Arrange
 	in := buildHandlerMessages([]int{1, 2, 3, 4})
 	expectedErr := errors.New("test error")
-	handleFunc := func(_ context.Context, c EndHandlerContext[int], i []*Message[int]) []*EndHandlerResult {
+	handleFunc := func(_ *Lifetime, c EndHandlerContext[int], i []*Message[int]) []*EndHandlerResult {
 		failures := make([]*EndHandlerResult, 0)
 		for _, v := range i {
 			if v.Value() <= 2 {
@@ -173,7 +172,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithZeroOutputs_WithPartia
 	handler := newBatchEndHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 2)
@@ -189,32 +188,55 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_WithNoError(t 
 	// Arrange
 	in := buildHandlerMessages([]int{1})
 	expectedOut := "1"
-	handleFunc := func(_ context.Context, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+	handleFunc := func(_ *Lifetime, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
 		return c.Success(i, strconv.Itoa(i.Value()))
 	}
 	handler := newHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 1)
 	assert.Equal(t, in[0].id, result[0].id)
-	assert.Equal(t, []ResultValue{{value: expectedOut, flowName: hCtx.currentFlow}}, result[0].results)
+	assert.Equal(t, []ResultValue{{Value: expectedOut, FlowName: hCtx.currentFlow}}, result[0].results)
 	assert.NoError(t, result[0].err)
+}
+
+func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_AndMultipleResults(t *testing.T) {
+	// Arrange
+	in := buildHandlerMessages([]int{1})
+	expectedOut := []string{"1", "2"}
+	handleFunc := func(_ *Lifetime, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+		return c.Success(i, strconv.Itoa(i.Value()), strconv.Itoa(i.Value()+1))
+	}
+	handler := newHandler("myHandler", handleFunc)
+
+	// Act
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
+
+	// Assert
+	assert.Len(t, result, 1)
+	assert.Equal(t, in[0].id, result[0].id)
+	assert.NoError(t, result[0].err)
+	assert.Len(t, result[0].results, 2)
+	for i, v := range result[0].results {
+		assert.Equal(t, hCtx.currentFlow, v.FlowName)
+		assert.Equal(t, expectedOut[i], v.Value)
+	}
 }
 
 func TestHandle_ReturnsCorrectResponse_ForHandlerWithSingleOutput_WithError(t *testing.T) {
 	// Arrange
 	in := buildHandlerMessages([]int{1})
 	expectedErr := errors.New("test error")
-	handleFunc := func(_ context.Context, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
+	handleFunc := func(_ *Lifetime, c HandlerContext[int, string], i *Message[int]) *HandlerResult[string] {
 		return c.Error(i, expectedErr)
 	}
 	handler := newHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 1)
@@ -227,7 +249,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithNoErr
 	// Arrange
 	in := buildHandlerMessages([]int{1, 2, 3, 4, 5})
 	expectedOut := []string{"1", "2", "3", "4", "5"}
-	handleFunc := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	handleFunc := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		result := make([]*HandlerResult[string], len(i))
 		for i, v := range i {
 			result[i] = c.Success(v, strconv.Itoa(v.Value()))
@@ -237,13 +259,13 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithNoErr
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 5)
 	for i, v := range result {
 		assert.Equal(t, in[i].id, v.id)
-		assert.Equal(t, []ResultValue{{value: expectedOut[i], flowName: hCtx.currentFlow}}, v.results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut[i], FlowName: hCtx.currentFlow}}, v.results)
 		assert.NoError(t, v.err)
 	}
 }
@@ -252,7 +274,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithAllEr
 	// Arrange
 	in := buildHandlerMessages([]int{1, 2, 3, 4, 5})
 	expectedErr := errors.New("test error")
-	handleFunc := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	handleFunc := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		failures := make([]*HandlerResult[string], len(i))
 		for i, v := range i {
 			failures[i] = c.Error(v, expectedErr)
@@ -262,7 +284,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithAllEr
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 5)
@@ -278,7 +300,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithParti
 	in := buildHandlerMessages([]int{1, 2, 3, 4})
 	expectedErr := errors.New("test error")
 	expectedOut := []string{"3", "4"}
-	handleFunc := func(_ context.Context, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
+	handleFunc := func(_ *Lifetime, c HandlerContext[int, string], i []*Message[int]) []*HandlerResult[string] {
 		result := make([]*HandlerResult[string], len(i))
 		for i, v := range i {
 			if v.Value() <= 2 {
@@ -292,7 +314,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithParti
 	handler := newBatchHandler("myHandler", handleFunc)
 
 	// Act
-	result := handler.handle(t.Context(), hCtx, in)
+	result := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, result, 4)
@@ -304,7 +326,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithSingleOutput_WithParti
 	for i := range 2 {
 		assert.Equal(t, in[i+2].id, result[i+2].id)
 		assert.NoError(t, result[i+2].err)
-		assert.Equal(t, []ResultValue{{value: expectedOut[i], flowName: hCtx.currentFlow}}, result[i+2].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut[i], FlowName: hCtx.currentFlow}}, result[i+2].results)
 	}
 }
 
@@ -314,7 +336,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithNoError
 	in2 := buildHandlerMessages([]int{2})
 	expectedOut1 := 1
 	expectedOut2 := "2"
-	handleFunc := func(_ context.Context, c SplitHandlerContext[int], i *Message[int]) *SplitHandlerResult {
+	handleFunc := func(_ *Lifetime, c SplitHandlerContext[int], i *Message[int]) *SplitHandlerResult {
 		if i.Value() == 1 {
 			return c.Success(i, i.Value(), "integers")
 		} else {
@@ -324,19 +346,20 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithNoError
 	handler := newSplitHandler[int]("myHandler", handleFunc)
 
 	// Act
-	result1 := handler.handle(t.Context(), hCtx, in1)
-	result2 := handler.handle(t.Context(), hCtx, in2)
+	lifetime := NewLifetime(t.Context())
+	result1 := handler.handle(lifetime, hCtx, in1)
+	result2 := handler.handle(lifetime, hCtx, in2)
 
 	// Assert
 	assert.Len(t, result1, 1)
 	assert.Equal(t, in1[0].id, result1[0].id)
 	assert.NoError(t, result1[0].err)
-	assert.Equal(t, []ResultValue{{value: expectedOut1, flowName: "integers"}}, result1[0].results)
+	assert.Equal(t, []ResultValue{{Value: expectedOut1, FlowName: "integers"}}, result1[0].results)
 
 	assert.Len(t, result2, 1)
 	assert.Equal(t, in2[0].id, result2[0].id)
 	assert.NoError(t, result2[0].err)
-	assert.Equal(t, []ResultValue{{value: expectedOut2, flowName: "strings"}}, result2[0].results)
+	assert.Equal(t, []ResultValue{{Value: expectedOut2, FlowName: "strings"}}, result2[0].results)
 }
 
 func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithError(t *testing.T) {
@@ -345,7 +368,7 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithError(t
 	in2 := buildHandlerMessages([]int{2})
 	expectedErr1 := errors.New("test error 1")
 	expectedErr2 := errors.New("test error 2")
-	handleFunc := func(_ context.Context, c SplitHandlerContext[int], i *Message[int]) *SplitHandlerResult {
+	handleFunc := func(_ *Lifetime, c SplitHandlerContext[int], i *Message[int]) *SplitHandlerResult {
 		if i.Value() == 1 {
 			return c.Error(i, expectedErr1)
 		} else {
@@ -355,8 +378,9 @@ func TestHandle_ReturnsCorrectResponse_ForHandlerWithMultipleOutputs_WithError(t
 	handler := newSplitHandler[int]("myHandler", handleFunc)
 
 	// Act
-	result1 := handler.handle(t.Context(), hCtx, in1)
-	result2 := handler.handle(t.Context(), hCtx, in2)
+	lifetime := NewLifetime(t.Context())
+	result1 := handler.handle(lifetime, hCtx, in1)
+	result2 := handler.handle(lifetime, hCtx, in2)
 
 	// Assert
 	assert.Len(t, result1, 1)
@@ -376,7 +400,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithNo
 	in2 := buildHandlerMessages([]int{6, 7, 8, 9, 10})
 	expectedOut1 := []int{1, 2, 3, 4, 5}
 	expectedOut2 := []string{"6", "7", "8", "9", "10"}
-	handleFunc := func(_ context.Context, c SplitHandlerContext[int], i []*Message[int]) []*SplitHandlerResult {
+	handleFunc := func(_ *Lifetime, c SplitHandlerContext[int], i []*Message[int]) []*SplitHandlerResult {
 		result := make([]*SplitHandlerResult, len(i))
 		for i, v := range i {
 			if v.Value() <= 5 {
@@ -391,21 +415,22 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithNo
 	handler := newBatchSplitHandler("myHandler", handleFunc)
 
 	// Act
-	result1 := handler.handle(t.Context(), hCtx, in1)
-	result2 := handler.handle(t.Context(), hCtx, in2)
+	lifetime := NewLifetime(t.Context())
+	result1 := handler.handle(lifetime, hCtx, in1)
+	result2 := handler.handle(lifetime, hCtx, in2)
 
 	// Assert
 	assert.Len(t, result1, 5)
 	for i := range in1 {
 		assert.Equal(t, in1[i].id, result1[i].id)
-		assert.Equal(t, []ResultValue{{value: expectedOut1[i], flowName: "integers"}}, result1[i].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut1[i], FlowName: "integers"}}, result1[i].results)
 		assert.NoError(t, result1[i].err)
 	}
 
 	assert.Len(t, result2, 5)
 	for i := range in2 {
 		assert.Equal(t, in2[i].id, result2[i].id)
-		assert.Equal(t, []ResultValue{{value: expectedOut2[i], flowName: "strings"}}, result2[i].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut2[i], FlowName: "strings"}}, result2[i].results)
 		assert.NoError(t, result2[i].err)
 	}
 }
@@ -416,7 +441,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithAl
 	in2 := buildHandlerMessages([]int{6, 7, 8, 9, 10})
 	expectedErr1 := errors.New("test error 1")
 	expectedErr2 := errors.New("test error 2")
-	handleFunc := func(_ context.Context, c SplitHandlerContext[int], i []*Message[int]) []*SplitHandlerResult {
+	handleFunc := func(_ *Lifetime, c SplitHandlerContext[int], i []*Message[int]) []*SplitHandlerResult {
 		result := make([]*SplitHandlerResult, len(i))
 		for i, v := range i {
 			if v.Value() <= 5 {
@@ -431,8 +456,9 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithAl
 	handler := newBatchSplitHandler("myHandler", handleFunc)
 
 	// Act
-	result1 := handler.handle(t.Context(), hCtx, in1)
-	result2 := handler.handle(t.Context(), hCtx, in2)
+	lifetime := NewLifetime(t.Context())
+	result1 := handler.handle(lifetime, hCtx, in1)
+	result2 := handler.handle(lifetime, hCtx, in2)
 
 	// Assert
 	assert.Len(t, result1, 5)
@@ -458,7 +484,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithPa
 	expectedOut1 := []int{3, 4}
 	expectedErr2 := errors.New("test error 2")
 	expectedOut2 := []string{"8", "9"}
-	handleFunc := func(_ context.Context, c SplitHandlerContext[int], i []*Message[int]) []*SplitHandlerResult {
+	handleFunc := func(_ *Lifetime, c SplitHandlerContext[int], i []*Message[int]) []*SplitHandlerResult {
 		result := make([]*SplitHandlerResult, len(i))
 		for i, v := range i {
 			if v.Value() <= 4 {
@@ -481,8 +507,9 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithPa
 	handler := newBatchSplitHandler("myHandler", handleFunc)
 
 	// Act
-	result1 := handler.handle(t.Context(), hCtx, in1)
-	result2 := handler.handle(t.Context(), hCtx, in2)
+	lifetime := NewLifetime(t.Context())
+	result1 := handler.handle(lifetime, hCtx, in1)
+	result2 := handler.handle(lifetime, hCtx, in2)
 
 	// Assert
 	assert.Len(t, result1, 4)
@@ -494,7 +521,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithPa
 	for i := range 2 {
 		assert.Equal(t, in1[i+2].id, result1[i+2].id)
 		assert.NoError(t, result1[i+2].err)
-		assert.Equal(t, []ResultValue{{value: expectedOut1[i], flowName: "integers"}}, result1[i+2].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut1[i], FlowName: "integers"}}, result1[i+2].results)
 	}
 
 	assert.Len(t, result2, 4)
@@ -506,7 +533,7 @@ func TestHandle_ReturnsCorrectResponse_ForBatchHandlerWithMultipleOutputs_WithPa
 	for i := range 2 {
 		assert.Equal(t, in2[i+2].id, result2[i+2].id)
 		assert.NoError(t, result2[i+2].err)
-		assert.Equal(t, []ResultValue{{value: expectedOut2[i], flowName: "strings"}}, result2[i+2].results)
+		assert.Equal(t, []ResultValue{{Value: expectedOut2[i], FlowName: "strings"}}, result2[i+2].results)
 	}
 }
 
@@ -540,15 +567,15 @@ func testValue[Tin any, Tout any](t *testing.T, values map[reflect.Type]any) {
 	in := buildHandlerMessages([]Tin{input})
 
 	// Act
-	output := handler.handle(t.Context(), hCtx, in)
+	output := handler.handle(NewLifetime(t.Context()), hCtx, in)
 
 	// Assert
 	assert.Len(t, output, 1)
 	assert.Equal(t, in[0].id, output[0].id)
 	assert.NoError(t, output[0].err)
 	assert.Len(t, output[0].results, 1)
-	assert.Equal(t, hCtx.currentFlow, output[0].results[0].flowName)
-	oConv, ok := output[0].results[0].value.(Tout)
+	assert.Equal(t, hCtx.currentFlow, output[0].results[0].FlowName)
+	oConv, ok := output[0].results[0].Value.(Tout)
 	assert.True(t, ok)
 	if reflect.TypeFor[Tout]().Kind() != reflect.Func {
 		assert.True(t, reflect.DeepEqual(expectedOutput, oConv))
@@ -572,7 +599,7 @@ func newTestHandler[Tin any, Tout any](t *testing.T, values map[reflect.Type]any
 	}
 }
 
-func (h *testHandler[Tin, Tout]) handleTestInput(_ context.Context, c HandlerContext[Tin, Tout], in *Message[Tin]) *HandlerResult[Tout] {
+func (h *testHandler[Tin, Tout]) handleTestInput(_ *Lifetime, c HandlerContext[Tin, Tout], in *Message[Tin]) *HandlerResult[Tout] {
 	assert.Equal(h.t, reflect.TypeOf(h.expectedInput), reflect.TypeOf(in.Value()))
 	if h.assertInputValue {
 		assert.Equal(h.t, h.expectedInput, in.Value())
