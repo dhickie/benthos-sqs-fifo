@@ -14,6 +14,9 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: write
+
     steps:
       - uses: actions/checkout@v4
       - uses: docker/login-action@v3
@@ -37,10 +40,10 @@ jobs:
             --push \
             .
       - name: Tag latest
-        uses: actions/github-script@v5
+        uses: actions/github-script@v8
         with:
           script: |
-            github.rest.git.createRef({
+            await github.rest.git.createRef({
               owner: context.repo.owner,
               repo: context.repo.repo,
               ref: 'refs/tags/${{ inputs.version }}',
